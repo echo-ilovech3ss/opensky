@@ -136,6 +136,8 @@ function saveConfig(config, prefs, storage, env = process.env) {
     onboarded: true,
     autoListen: !!prefs.autoListen,
   };
+  if (id === "gemini" && typeof prefs.focusCode === "boolean")
+    next.focusCode = prefs.focusCode;
   if (id === "custom") {
     next.customBaseUrl = normalizeBaseUrl(prefs.baseUrl);
     if (config.customBaseUrl !== next.customBaseUrl) {

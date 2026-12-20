@@ -1,5 +1,5 @@
 .label {
-  filter: drop-shadow(0 1px 1px #fff);
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.35));
   position: absolute;
   width: 0;
   height: 0;
@@ -12,7 +12,7 @@
   bottom: 0;
   width: 18px;
   height: 33px;
-  background: #1765e8;
+  background: var(--pin-bg, #2563eb);
   clip-path: polygon(0 70%, 40% 70%, 40% 0, 60% 0, 60% 70%, 100% 70%, 50% 100%);
 }
 .label.below::before {
@@ -20,25 +20,84 @@
   top: 0;
   transform: rotate(180deg);
 }
+.label.no-pin::before {
+  display: none;
+}
 .label span,
 .box span,
-.line span {
+.circle span {
   position: absolute;
   top: 0;
   left: 0;
-  font: 600 17px/1.4 system-ui;
-  color: white;
-  border-radius: 14px;
-  padding: 8px 14px;
-  box-shadow: 0 3px 16px #182b5650;
-  background: #1765e8;
+  font:
+    600 16px/1.35 -apple-system,
+    BlinkMacSystemFont,
+    "SF Pro Text",
+    system-ui;
+  color: #eceeed;
+  border-radius: 12px;
+  padding: 7px 13px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+  background: #2563eb;
   width: max-content;
-  max-width: 36vw;
+  max-width: 44vw;
   max-height: calc(100vh - 16px);
   box-sizing: border-box;
   overflow-wrap: anywhere;
   overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
-.box span {
+.label span.size-sm {
+  font-size: 13px;
+  padding: 5px 10px;
+  border-radius: 10px;
+}
+.label span.size-lg {
+  font-size: 26px;
+  font-weight: 700;
+  padding: 10px 18px;
+  border-radius: 16px;
+}
+.label span.size-xl {
+  font-size: 42px;
+  font-weight: 800;
+  padding: 12px 24px;
+  border-radius: 20px;
+  max-width: 72vw;
+}
+.label span.size-hero {
+  font-size: 72px;
+  font-weight: 900;
+  line-height: 1.08;
+  padding: 16px 32px;
+  border-radius: 24px;
+  max-width: 85vw;
+}
+.label span.bare {
+  background: transparent;
+  box-shadow: none;
+  text-shadow:
+    0 3px 16px rgba(0, 0, 0, 0.72),
+    0 0 2px rgba(0, 0, 0, 0.9);
+}
+.label span .label-emoji {
+  font-size: 1.25em;
+  line-height: 1;
+}
+.label span.font-handwriting {
+  font-family:
+    "Noteworthy", "Bradley Hand", "Marker Felt", "Segoe Print", cursive;
+}
+.label span.font-serif {
+  font-family: "Iowan Old Style", "New York", Georgia, serif;
+}
+.label span.font-mono {
+  font-family: "SF Mono", ui-monospace, Menlo, monospace;
+}
+.box span,
+.circle span {
   transform: translateY(-110%);
 }

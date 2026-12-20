@@ -341,6 +341,7 @@ async function loadProvider(login = false, detect = false, refresh = false) {
   $("customBase").hidden = id !== "custom";
   $("api").hidden = !cred;
   $("plan").hidden = id !== "chatgpt";
+  $("focusPanel").hidden = id !== "gemini" || !prefs.focusAvailable;
   $("chatVoice").hidden = id !== "chatgpt";
   $("localPanel").hidden = !localProviders.includes(id) && !usesWhisper();
   localSpeech = false;
@@ -646,6 +647,7 @@ async function openSettings(saved, reconnect = false) {
   $("localVoice").checked = !!prefs.localVoice;
   loadLanguages();
   $("preferences").value = prefs.preferences;
+  $("focusCode").checked = !!prefs.focusCode;
   $("slow").checked = prefs.slow;
   $("autoListen").checked = prefs.autoListen;
   tabs("Connection");
@@ -713,6 +715,7 @@ async function save(listen) {
       key: cred ? $("key").value.trim() : "",
       remove,
       preferences: $("preferences").value,
+      focusCode: $("focusCode").checked,
       slow: $("slow").checked,
       autoListen: canSpeak() && $("autoListen").checked && (!first || start),
     });

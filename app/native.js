@@ -29,6 +29,29 @@ const keys = {
   "/": [44, 191],
   "[": [33, 219],
   "]": [30, 221],
+  ";": [41, 186],
+  "'": [39, 222],
+  "\\": [42, 220],
+  "`": [50, 192],
+  f1: [122, 112],
+  f2: [120, 113],
+  f3: [99, 114],
+  f4: [118, 115],
+  f5: [96, 116],
+  f6: [97, 117],
+  f7: [98, 118],
+  f8: [100, 119],
+  f9: [101, 120],
+  f10: [109, 121],
+  f11: [103, 122],
+  f12: [111, 123],
+};
+const modifierMasks = {
+  primary: 1 << 20,
+  meta: 1 << 20,
+  shift: 1 << 17,
+  ctrl: 1 << 18,
+  alt: 1 << 19,
 };
 [
   0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32,
@@ -71,22 +94,50 @@ function quartz() {
     post(0, e);
     release(e);
   };
+  let syntheticKeyAt = -Infinity;
+  const mouseEvent = (type, p, right = false, mask = 0, clickCount = null) => {
+    const e = mouse(null, type, p, +right);
+    if (mask) flags(e, mask);
+    if (clickCount != null) field(e, 1, clickCount);
+    emit(e);
+  };
   return {
-    typing: () => idle(1, 10) < 0.032,
-    move: (p) => emit(mouse(null, 5, p, 0)),
+    typing() {
+      const idleMs = idle(1, 10) * 1000;
+      if (idleMs >= 32) return false;
+      const elapsed = performance.now() - syntheticKeyAt;
+      if (elapsed >= 0 && elapsed < 75 && idleMs >= elapsed - 8) return false;
+      return true;
+    },
+    move: (p, mask = 0) => mouseEvent(5, p, false, mask),
+    mouseDown: (p, button = "left", mask = 0) =>
+      mouseEvent(button === "right" ? 3 : 1, p, button === "right", mask, 1),
+    mouseDrag: (p, button = "left", mask = 0) =>
+      mouseEvent(button === "right" ? 7 : 6, p, button === "right", mask),
+    mouseUp: (p, button = "left", mask = 0) =>
+      mouseEvent(button === "right" ? 4 : 2, p, button === "right", mask, 1),
     click(p, button, count) {
       const right = button === "right";
       for (let i = 1; i <= count; i++)
-        for (const type of right ? [3, 4] : [1, 2]) {
-          const e = mouse(null, type, p, +right);
-          field(e, 1, i);
-          emit(e);
-        }
+        for (const type of right ? [3, 4] : [1, 2])
+          mouseEvent(type, p, right, 0, i);
     },
-    scroll: (dy) => emit(wheel(null, 0, 1, "int", -dy)),
+    scroll(dy) {
+      const total = Math.round(-dy);
+      if (!total) return;
+      const steps = Math.min(12, Math.max(1, Math.ceil(Math.abs(total) / 80)));
+      const base = Math.trunc(total / steps);
+      let rem = total - base * steps;
+      for (let i = 0; i < steps; i++) {
+        const delta = base + (rem ? Math.sign(rem) : 0);
+        if (rem) rem -= Math.sign(rem);
+        if (delta) emit(wheel(null, 0, 1, "int", delta));
+      }
+    },
     key(code, down, mask) {
       const e = keyboard(null, code, down);
       flags(e, mask);
+      if (down) syntheticKeyAt = performance.now();
       emit(e);
     },
     type(value) {
@@ -95,6 +146,7 @@ function quartz() {
           const e = keyboard(null, 0, down);
           flags(e, 0);
           unicode(e, chunk.length, Buffer.from(chunk, "utf16le"));
+          if (down) syntheticKeyAt = performance.now();
           emit(e);
         }
       }
@@ -125,6 +177,17 @@ function windows() {
     move: (p) => {
       if (!move(p.x, p.y)) throw Error("Windows could not move the pointer.");
     },
+    mouseDown(p, button = "left") {
+      if (!move(p.x, p.y)) throw Error("Windows could not move the pointer.");
+      mouse(button === "right" ? 8 : 2, 0, 0, 0, 0);
+    },
+    mouseDrag(p) {
+      if (!move(p.x, p.y)) throw Error("Windows could not move the pointer.");
+    },
+    mouseUp(p, button = "left") {
+      if (!move(p.x, p.y)) throw Error("Windows could not move the pointer.");
+      mouse(button === "right" ? 16 : 4, 0, 0, 0, 0);
+    },
     click(p, button, count) {
       const flag = button === "right" ? 8 : 2;
       for (let i = 0; i < count; i++) {
@@ -140,25 +203,52 @@ function windows() {
     },
   };
 }
+const keyAliases = {
+  cmd: "primary",
+  command: "primary",
+  super: "primary",
+  win: "primary",
+  control: "ctrl",
+  option: "alt",
+  opt: "alt",
+  return: "enter",
+  esc: "escape",
+  del: "delete",
+  bs: "backspace",
+  back: "backspace",
+  spacebar: "space",
+  arrowup: "up",
+  arrowdown: "down",
+  arrowleft: "left",
+  arrowright: "right",
+  page_up: "pageup",
+  pgup: "pageup",
+  page_down: "pagedown",
+  pgdn: "pagedown",
+  plus: "=",
+  minus: "-",
+  slash: "/",
+  comma: ",",
+  period: ".",
+  dot: ".",
+};
 const driver = mac ? quartz() : windows();
 driver.press = (value) => {
   const chord = value
     .toLowerCase()
     .split("+")
-    .map((s) => s.trim());
-  const modifiers = {
-    primary: 1 << 20,
-    meta: 1 << 20,
-    shift: 1 << 17,
-    ctrl: 1 << 18,
-    alt: 1 << 19,
-  };
+    .map((s) => {
+      const k = s.trim();
+      return Object.hasOwn(keyAliases, k) ? keyAliases[k] : k;
+    })
+    .filter(Boolean);
   if (
+    !chord.length ||
     chord.length > 5 ||
     chord.some(
       (k, i) =>
         !Object.hasOwn(keys, k) ||
-        (i < chord.length - 1 && !Object.hasOwn(modifiers, k)),
+        (i < chord.length - 1 && !Object.hasOwn(modifierMasks, k)),
     )
   )
     throw Error("Unsupported shortcut");
@@ -166,14 +256,34 @@ driver.press = (value) => {
   const held = [];
   try {
     for (const k of chord) {
-      mask |= modifiers[k] || 0;
+      mask |= modifierMasks[k] || 0;
       driver.key(keys[k][mac ? 0 : 1], true, mask);
       held.unshift(k);
     }
   } finally {
     for (const k of held) {
-      mask &= ~(modifiers[k] || 0);
+      mask &= ~(modifierMasks[k] || 0);
       driver.key(keys[k][mac ? 0 : 1], false, mask);
+    }
+  }
+};
+driver.holdModifiers = async (list = [], fn) => {
+  const mods = list.map((m) => String(m).toLowerCase().trim()).filter(Boolean);
+  if (mods.some((m) => !Object.hasOwn(modifierMasks, m)))
+    throw Error("Unsupported modifier");
+  let mask = 0;
+  const held = [];
+  try {
+    for (const m of mods) {
+      mask |= modifierMasks[m];
+      driver.key(keys[m][mac ? 0 : 1], true, mask);
+      held.unshift(m);
+    }
+    return await fn(mask);
+  } finally {
+    for (const m of held) {
+      mask &= ~modifierMasks[m];
+      driver.key(keys[m][mac ? 0 : 1], false, mask);
     }
   }
 };

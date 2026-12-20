@@ -12,6 +12,8 @@ const {
   clipboard,
   ipcMain,
   nativeImage,
+  screen,
+  systemPreferences,
 } = require("electron");
 const { setTimeout: wait } = require("node:timers/promises");
 const assert = require("node:assert/strict");
@@ -34,6 +36,18 @@ require("../app/codex").Server = class {
   }
   close() {}
 };
+// Gate the connection so compact voice mode can be checked before it is ready.
+// No provider request, desktop capture or native microphone is needed.
+let finishVoiceConnection;
+require("../app/gemini").Gemini = class {
+  rate = 16000;
+  voiceReady() {
+    return new Promise((resolve) => (finishVoiceConnection = resolve));
+  }
+  audio() {}
+  close() {}
+};
+delete process.env.OPENSKY_NATIVE_MIC;
 const start = performance.now();
 // Keep local performance samples out of the public CI log.
 const logTiming = (...args) => {
@@ -100,6 +114,8 @@ app
     );
     // People using local commands can skip onboarding entirely. This
     // preference must work without a saved connection or an API key.
+    await check('$("focusPanel").hidden === !prefs.focusAvailable');
+    await check('!$("focusCode").checked');
     await run('$("tabOptions").click()');
     assert.equal(
       await run('$("pointerMode").value'),
@@ -461,7 +477,6 @@ app
     // the user's clipboard. Verify the PNG carried by Electron's ClipboardItem.
     // This test records a canvas. Keep actual pointer and keyboard activity
     // on the developer's desktop out of this isolated media check.
-    const { screen } = require("electron");
     const originalCursor = screen.getCursorScreenPoint;
     const driver =
       process.platform === "linux" ? null : require("../app/native");
@@ -509,6 +524,92 @@ app
       bar.showInactive();
     }
     console.log("Screenshot clipboard item passed");
+    // Exercise the actual main-process voice handler with a pending connection.
+    // Microphone permission and media are synthetic, while window bounds and
+    // renderer layout are the actual Electron/macOS implementations.
+    const originalMicStatus = systemPreferences.getMediaAccessStatus;
+    const originalTrusted = systemPreferences.isTrustedAccessibilityClient;
+    try {
+      process.env.GEMINI_API_KEY = "google-test";
+      systemPreferences.getMediaAccessStatus = () => "granted";
+      systemPreferences.isTrustedAccessibilityClient = () => false;
+      await run(`sky.invoke("save", {
+        provider:"gemini", model:"gemini-4-live",
+        preferences:"", language:"en", autoListen:false
+      })`);
+      await run(`(async()=>{prefs=await sky.invoke("settings");
+        setUiLanguage("en"); applyLanguage(prefs);
+        const source=new AudioContext();
+        const dest=source.createMediaStreamDestination();
+        navigator.mediaDevices.getUserMedia=async()=>dest.stream;
+        window.pendingVoice=beginVoice();})()`);
+      await check(
+        'document.body.classList.contains("compact") && $("answer").textContent==="Connecting to Gemini Live…"',
+      );
+      const assertCompact = async (phase) => {
+        const bounds = bar.getBounds();
+        const area = screen.getPrimaryDisplay().workArea;
+        assert(
+          bounds.width === 390 && bounds.height === 124,
+          phase + JSON.stringify(bounds),
+        );
+        assert.equal(bounds.x, Math.round(area.x + (area.width - 390) / 2));
+        assert.equal(bounds.y, area.y + 8);
+        assert.equal(bar.isResizable(), false);
+        assert(
+          await run(
+            '["response","prompt","gear","identity"].every(id=>getComputedStyle($(id)).display==="none")',
+          ),
+        );
+        assert(
+          await run(
+            'getComputedStyle($("voiceBloom")).display!=="none" && !$("voiceCaption").hidden',
+          ),
+        );
+        assert(
+          await run(
+            '$("go").getBoundingClientRect().right<=innerWidth && $("go").getBoundingClientRect().bottom<=innerHeight',
+          ),
+        );
+        logTiming("Compact voice " + phase, bounds);
+      };
+      await assertCompact("connecting");
+      assert.equal(typeof finishVoiceConnection, "function");
+      finishVoiceConnection();
+      await run("window.pendingVoice");
+      await check('voice && $("answer").textContent==="Listening…"');
+      await assertCompact("listening");
+      let resizeCount = 0;
+      const resized = () => resizeCount++;
+      ipcMain.on("resize", resized);
+      try {
+        await run('status("Long response ".repeat(100)); refresh();');
+        await wait(100);
+        assert.equal(resizeCount, 0, "compact renderer sent resize IPC");
+        ipcMain.emit("resize", {}, 600);
+        screen.emit("display-metrics-changed", {}, screen.getPrimaryDisplay(), [
+          "workArea",
+        ]);
+        await wait(100);
+        await assertCompact("after response and display change");
+      } finally {
+        ipcMain.removeListener("resize", resized);
+      }
+      await run('$("stop").click()');
+      await check('!voice && !document.body.classList.contains("compact")');
+      assert.equal(bar.getBounds().width, 480);
+      assert.equal(
+        bar.getBounds().y,
+        screen.getPrimaryDisplay().workArea.y + 12,
+      );
+      console.log(
+        "Compact voice connection, listening, display changes and Stop passed",
+      );
+    } finally {
+      delete process.env.GEMINI_API_KEY;
+      systemPreferences.getMediaAccessStatus = originalMicStatus;
+      systemPreferences.isTrustedAccessibilityClient = originalTrusted;
+    }
     // Test launch and teardown with a synthetic microphone and no external provider.
     ipcMain.removeHandler("voice");
     let rate = 24000;

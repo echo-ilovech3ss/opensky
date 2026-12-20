@@ -62,6 +62,16 @@
         "!node_modules/@tesseract.js-data/eng/4.0.0/**",
         "!node_modules/@koromix/koffi-win32-*/**",
         "!node_modules/@koromix/koffi-linux-*/**"
+      ],
+      "extraResources": [
+        {
+          "from": "packaging/mac/ax-tree",
+          "to": "ax-tree"
+        },
+        {
+          "from": "packaging/mac/mic-vpio",
+          "to": "mic-vpio"
+        }
       ]
     },
     "win": {

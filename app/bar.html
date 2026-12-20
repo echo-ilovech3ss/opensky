@@ -10,14 +10,29 @@
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
+    <div id="voiceBloom" aria-hidden="true">
+      <div class="bloom-glow"></div>
+      <div class="bloom-petals">
+        <span></span><span></span><span></span><span></span><span></span
+        ><span></span>
+      </div>
+      <div class="bloom-core"></div>
+      <svg class="bloom-pointer" viewBox="0 0 24 24">
+        <path d="M5 3.5 19.5 10.2 12.6 12.4 10.2 19.5z" />
+      </svg>
+    </div>
     <main>
       <form id="command">
-        <img
-          src="../assets/icon.svg"
-          width="32"
-          alt="Opensky"
+        <span
+          class="brand-mark"
           title="Drag to move Opensky"
-        />
+          aria-hidden="true"
+        >
+          <svg viewBox="0 0 24 24">
+            <path d="M4.5 3.5 19.5 10.2 12.5 12.6 10.1 19.5z" />
+          </svg>
+        </span>
+        <span id="voiceCaption" dir="auto" hidden>Listening…</span>
         <input
           id="prompt"
           dir="auto"
@@ -63,7 +78,11 @@
       </div>
       <form id="settings" hidden>
         <header>
-          <img src="../assets/icon.svg" width="36" alt="" />
+          <span class="brand-mark header-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24">
+              <path d="M4.5 3.5 19.5 10.2 12.5 12.6 10.1 19.5z" />
+            </svg>
+          </span>
           <div>
             <strong id="title">Welcome to Opensky</strong
             ><small id="subtitle">Set up your desktop assistant</small>
@@ -136,6 +155,19 @@
           <div id="plan" class="row">
             <span id="account" role="status"></span
             ><button id="login" type="button" hidden>Sign in ↗</button>
+          </div>
+          <div id="focusPanel" hidden>
+            <label class="row"
+              >Delegate difficult tasks to FocusCode<input
+                type="checkbox"
+                id="focusCode"
+                aria-describedby="focusDetail"
+            /></label>
+            <p id="focusDetail">
+              Gemini handles voice. For delegated tasks, FocusCode sends the
+              request, screenshots and desktop context to DeepSeek V4.1 Flash
+              Free via OpenCode. Press Escape to stop.
+            </p>
           </div>
           <div id="chatVoice" hidden>
             <label class="row"

@@ -29,8 +29,28 @@ const {
   whisperLanguage,
 } = require("./languages");
 const { LocalCommands, folders, programs, validate } = require("./commands");
+const {
+  overlayActions,
+  isPersistentMark,
+  toScreenPoint,
+  findMacApp,
+  mdfindMacApp,
+  runMacWindow,
+  readUiTree,
+  hitTestUi,
+  formatHitNote,
+  formatStateDiff,
+  resolveTarget,
+  resolveTargetByText,
+  buildFrameMarks,
+  startNativeMic,
+  summarizeStep,
+  formatUiContext,
+} = require("./desktop");
 const Live = require("./realtime");
+const focuscode = require("./focuscode");
 const { Gemini } = require("./gemini");
+const { MemoryStore } = require("./memory");
 const LocalVision = require("./local-vision");
 const MiniCPM = require("./minicpm");
 const { Vercel, CustomGateway, gatewayModels } = require("./vercel");
@@ -121,7 +141,102 @@ let bar,
   previous,
   escapeTime = 0,
   idleTimer,
-  clearMarks;
+  clearMarks,
+  steeredAt = 0;
+const pinnedMarks = new Set();
+const actionHistory = [];
+let lastUiTree = null;
+let lastUiTreeAt = 0;
+let uiTreeRefreshing = null;
+let beforeActionTree = null;
+let pendingZoomImage = null;
+let nativeMic = null;
+let compactVoice = false;
+let memory = null;
+function getMemory() {
+  if (!memory) {
+    memory = new MemoryStore(path.join(app.getPath("userData"), "memory.json"));
+  }
+  return memory;
+}
+function setCompactBar(enabled) {
+  if (!bar || bar.isDestroyed()) return;
+  compactVoice = !!enabled;
+  const a = primary().workArea;
+  // macOS can retain the old fixed width unless resizing is enabled while
+  // applying the new bounds. Restore the non-resizable panel afterwards.
+  bar.setResizable(true);
+  try {
+    bar.setMinimumSize(120, 48);
+    if (compactVoice) {
+      const w = 390;
+      const h = 124;
+      bar.setBounds({
+        x: Math.round(a.x + (a.width - w) / 2),
+        y: Math.round(a.y + 8),
+        width: w,
+        height: h,
+      });
+    } else {
+      position(94);
+    }
+  } finally {
+    bar.setResizable(false);
+  }
+}
+function stopNativeMic() {
+  nativeMic?.stop();
+  nativeMic = null;
+}
+function logEvent(kind, detail = "") {
+  if (!configPath) return;
+  try {
+    const file = path.join(path.dirname(configPath), "opensky.log");
+    try {
+      if (fs.statSync(file).size > 512 * 1024) {
+        fs.renameSync(file, `${file}.1`);
+      }
+    } catch {}
+    const body =
+      typeof detail === "string"
+        ? detail
+        : JSON.stringify(detail).slice(0, 600);
+    fs.appendFileSync(file, `${new Date().toISOString()} [${kind}] ${body}\n`);
+  } catch {}
+}
+function recordHistory(request, steps, result = "") {
+  const summary = (steps || []).map(summarizeStep).filter(Boolean).join(", ");
+  if (!summary) return;
+  actionHistory.push({
+    request: request || "",
+    summary,
+    result: result || "",
+    app: lastUiTree?.app || "",
+    window: lastUiTree?.window || "",
+  });
+  if (actionHistory.length > 40)
+    actionHistory.splice(0, actionHistory.length - 40);
+}
+async function desktopContext() {
+  const prev = beforeActionTree;
+  beforeActionTree = null;
+  if (mac && systemPreferences.isTrustedAccessibilityClient(false)) {
+    const tree = await readUiTree(primary().bounds);
+    if (tree) {
+      lastUiTree = tree;
+      lastUiTreeAt = Date.now();
+    }
+  }
+  const diff = prev && lastUiTree ? formatStateDiff(prev, lastUiTree) : "";
+  const base = formatUiContext(lastUiTree, actionHistory);
+  if (diff && base) return `Observed change: ${diff}\n` + base;
+  return base;
+}
+function syncHistory() {
+  return [getMemory().context(), formatUiContext(lastUiTree, actionHistory)]
+    .filter(Boolean)
+    .join("\n\n");
+}
 let config = {},
   configPath,
   shortcut;
@@ -174,6 +289,8 @@ function settings() {
     language: languageCode(config.language),
     languages: languageCatalog(),
     preferences: config.preferences || "",
+    focusAvailable: mac && fs.existsSync(focuscode.binary),
+    focusCode: !!config.focusCode,
     slow: !!config.slow,
     pointerMode: pointerMode(config.pointerMode),
     speed: config.speed || "",
@@ -264,6 +381,10 @@ async function release() {
     return;
   }
   bar.blur();
+  if (mac && bar.isFocused()) {
+    bar.hide();
+    bar.showInactive();
+  }
   if (previous) driver.focus?.(previous);
 }
 function watchEscape() {
@@ -284,22 +405,51 @@ function watchEscape() {
       escapeTime = now;
     });
 }
-function cancel() {
+function cancel(clearAll = false) {
   disarm();
   epoch++;
   ui("cancel");
   if (!overlay.isDestroyed()) {
-    overlay.hide();
-    overlay.webContents.send("clear");
+    if (clearAll || !pinnedMarks.size) {
+      pinnedMarks.clear();
+      clearTimeout(clearMarks);
+      overlay.hide();
+      overlay.webContents.send("clear", { all: true });
+    } else {
+      overlay.webContents.send("clear", { ephemeral: true });
+    }
   }
+}
+function showCaption(text, phase = "working") {
+  const clean = (text || "").trim();
+  if (bar && !bar.isDestroyed()) {
+    ui(
+      "caption",
+      !clean || phase === "clear"
+        ? { text: "", phase: "clear" }
+        : { text: clean, phase },
+    );
+  }
+  if (!overlay || overlay.isDestroyed()) return;
+  if (!clean || phase === "clear" || (compactVoice && bar?.isVisible())) {
+    overlay.webContents.send("caption", { text: "", phase: "clear" });
+    return;
+  }
+  if (!overlay.isVisible()) overlay.setBounds(primary().bounds);
+  overlay.showInactive();
+  overlay.webContents.send("caption", { text: clean, phase });
 }
 function stop(message = "") {
   shortcuts.reset();
   clearTimeout(idleTimer);
-  cancel();
+  stopNativeMic();
+  showCaption("", "clear");
+  cancel(true);
   live?.close();
   live = null;
   voice = busy = false;
+  if (compactVoice) setCompactBar(false);
+  ui("compact", false);
   visibility?.restore();
   tray?.setToolTip("Opensky");
   globalShortcut.unregister("Escape");
@@ -317,6 +467,8 @@ function finish(message) {
   disarm();
   busy = false;
   status(message);
+  if (message && !/^(Done|Listening…|Paused|Working)/.test(message))
+    showCaption(message, "done");
   ui("busy", false);
   if (!voice) {
     globalShortcut.unregister("Escape");
@@ -325,7 +477,7 @@ function finish(message) {
     idleTimer = setTimeout(() => {
       live?.close();
       live = null;
-    }, 90000);
+    }, 300000);
   }
 }
 // Only monitor physical input while a model is deciding what to do.
@@ -338,7 +490,7 @@ function disarm() {
 }
 function arm() {
   disarm();
-  const moved = watchMovement(config.pointerMode);
+  let moved = watchMovement(config.pointerMode);
   let reading = false;
   const id = (monitor = setInterval(
     async () => {
@@ -355,6 +507,15 @@ function arm() {
       }
       if (id !== monitor) return;
       if (bar.isDestroyed()) return disarm();
+      // A focused bar during a Gemini task is new input for that task,
+      // not a takeover. Drop the old pointer baseline while it is open.
+      if (
+        live?.working?.() &&
+        (bar.isFocused() || Date.now() - steeredAt < 220)
+      ) {
+        moved = watchMovement(config.pointerMode);
+        return;
+      }
       if (moved(current) || driver.typing() || bar.isFocused()) {
         live?.interrupt();
         finish("Paused · You took control");
@@ -408,35 +569,100 @@ async function media(kind, arg) {
 function mark(s) {
   if (!overlay.isVisible()) overlay.setBounds(primary().bounds);
   overlay.showInactive();
-  overlay.webContents.send("mark", s);
-  clearTimeout(clearMarks);
-  clearMarks = setTimeout(() => {
-    overlay.hide();
-    overlay.webContents.send("clear");
-  }, 7000);
+  const persist = isPersistentMark(s);
+  const key = s.id || `${s.action}:${Date.now()}:${Math.random()}`;
+  const payload = { ...s, _key: key, _persist: persist };
+  overlay.webContents.send("mark", payload);
+  if (persist) {
+    pinnedMarks.add(key);
+    clearTimeout(clearMarks);
+  } else if (!pinnedMarks.size) {
+    const ttl = s.ttl ?? 12000;
+    clearTimeout(clearMarks);
+    if (ttl > 0) {
+      clearMarks = setTimeout(() => {
+        if (!pinnedMarks.size && !overlay.isDestroyed()) {
+          overlay.hide();
+          overlay.webContents.send("clear", { all: true });
+        }
+      }, ttl);
+    }
+  }
 }
-async function openProgram(name) {
+function clearOverlay(id) {
+  if (overlay.isDestroyed()) return;
+  if (id) {
+    pinnedMarks.delete(id);
+    overlay.webContents.send("clear", { id });
+    if (!pinnedMarks.size) {
+      clearTimeout(clearMarks);
+    }
+  } else {
+    pinnedMarks.clear();
+    clearTimeout(clearMarks);
+    overlay.hide();
+    overlay.webContents.send("clear", { all: true });
+  }
+}
+async function openMacApp(name, url = null) {
+  const openExec = promisify(execFile);
+  const resolved = findMacApp(name) || (await mdfindMacApp(name));
+  if (resolved) {
+    await openExec("/usr/bin/open", url ? ["-a", resolved, url] : [resolved]);
+    return url
+      ? "Opened " + url + " in " + path.basename(resolved, ".app")
+      : "Opened " + path.basename(resolved, ".app");
+  }
+  try {
+    await openExec("/usr/bin/open", url ? ["-a", name, url] : ["-a", name]);
+    return url ? "Opened " + url + " in " + name : "Opened " + name;
+  } catch {
+    return "Could not find " + name + ". Check if it is installed.";
+  }
+}
+async function openProgram(name, targetApp = null) {
   if (folders.includes(name)) {
     const error = await shell.openPath(app.getPath(name));
-    if (error) throw Error("Could not open the " + name + " folder.");
-    return;
+    if (error) return "Could not open the " + name + " folder.";
+    return "";
+  }
+  if (/^https?:\/\//i.test(name)) {
+    const url = new URL(name).toString();
+    if (mac && targetApp) {
+      const alias = programs[targetApp] || programs[targetApp.toLowerCase()];
+      const appName = alias ? alias[0] : targetApp;
+      return openMacApp(appName, url);
+    }
+    await shell.openExternal(url);
+    return "Opened " + url;
   }
   if (linux) return driver.launch(name);
-  const target = programs[name][mac ? 0 : 1];
-  if (mac) await promisify(execFile)("/usr/bin/open", ["-a", target]);
-  else if (target.endsWith(".exe"))
-    await new Promise((resolve, reject) => {
-      const child = require("node:child_process").spawn(target, [], {
-        detached: true,
-        stdio: "ignore",
+  const alias = programs[name] || programs[name.toLowerCase()];
+  if (alias) {
+    const target = alias[mac ? 0 : 1];
+    if (mac) {
+      await promisify(execFile)("/usr/bin/open", ["-a", target]);
+      return "";
+    }
+    if (target.endsWith(".exe")) {
+      await new Promise((resolve, reject) => {
+        const child = require("node:child_process").spawn(target, [], {
+          detached: true,
+          stdio: "ignore",
+        });
+        child.once("error", reject);
+        child.once("spawn", () => {
+          child.unref();
+          resolve();
+        });
       });
-      child.once("error", reject);
-      child.once("spawn", () => {
-        child.unref();
-        resolve();
-      });
-    });
-  else await shell.openExternal(target);
+      return "";
+    }
+    await shell.openExternal(target);
+    return "";
+  }
+  if (mac) return openMacApp(name);
+  return "Could not open " + name + ".";
 }
 async function act(steps, localOnly = false) {
   disarm();
@@ -446,9 +672,24 @@ async function act(steps, localOnly = false) {
   const mode = pointerMode(config.pointerMode);
   let last = await cursor(),
     result = "";
+  const notes = [];
+  if (!localOnly) {
+    pendingZoomImage = null;
+    beforeActionTree = lastUiTree;
+  }
   const check = async () => {
+    let steered = false;
+    while (
+      token === epoch &&
+      live?.working?.() &&
+      (bar.isFocused() || Date.now() - steeredAt < 220)
+    ) {
+      steered = true;
+      await delay(40);
+    }
     const current = await cursor();
     if (token !== epoch) throw Error("Cancelled");
+    if (steered) last = current;
     if (
       movedDuringAction(mode, last, current) ||
       bar.isFocused() ||
@@ -462,11 +703,46 @@ async function act(steps, localOnly = false) {
     if (token !== epoch) throw Error("Cancelled");
     const pointerInput = a.includes("click") || a === "scroll";
     let observed;
-    if (!["label", "line", "box", "open", "record"].includes(a))
+    if (
+      ![
+        ...overlayActions,
+        "clear",
+        "open",
+        "record",
+        "wait",
+        "ui_tree",
+        "zoom_inspect",
+      ].includes(a)
+    )
       observed = await check();
     status(a.replaceAll("_", " ") + "…");
-    if (["label", "box", "line"].includes(a)) {
+    if (
+      !overlayActions.includes(a) &&
+      a !== "clear" &&
+      a !== "wait" &&
+      a !== "ui_tree" &&
+      a !== "zoom_inspect"
+    )
+      showCaption(summarizeStep(s), "working");
+    if (overlayActions.includes(a)) {
       mark(s);
+      continue;
+    }
+    if (a === "clear") {
+      clearOverlay(s.id);
+      continue;
+    }
+    if (a === "zoom_inspect") {
+      const data = await media("zoom", s);
+      const prefix = "data:image/jpeg;base64,";
+      if (data?.startsWith(prefix)) {
+        pendingZoomImage = data.slice(prefix.length);
+        notes.push(
+          `Zoomed closeup for x=${s.x}..${s.x + s.w}, y=${s.y}..${s.y + s.h} (grid labels are exact global 0-1000 screen coordinates).`,
+        );
+      } else {
+        notes.push("Zoom capture unavailable.");
+      }
       continue;
     }
     if (a === "copy_region") {
@@ -496,25 +772,133 @@ async function act(steps, localOnly = false) {
       continue;
     }
     if (a === "open") {
-      await openProgram(s.text);
-      if (!localOnly) await delay(220);
+      const opened = await openProgram(s.text, s.app);
+      if (opened) result = opened;
+      if (!localOnly) await delay(300);
       continue;
     }
     if (a === "wait") {
-      await delay(400);
+      await delay(Math.min(2000, Math.round((s.seconds || 0.4) * 1000)));
       continue;
     }
     if (mac && !systemPreferences.isTrustedAccessibilityClient(false))
       throw Error("Allow Accessibility in Settings to control apps.");
+    if (a === "window") {
+      if (mac) {
+        try {
+          result = await runMacWindow(s, primary().workArea);
+        } catch {
+          result = "Could not resize front window.";
+        }
+      } else {
+        result = "Window tiling is supported on macOS.";
+      }
+      if (!localOnly) await delay(80);
+      continue;
+    }
+    if (a === "ui_tree") {
+      if (mac) {
+        const tree = await readUiTree(primary().bounds, s.app || "");
+        if (tree) {
+          lastUiTree = tree;
+          lastUiTreeAt = Date.now();
+          result = formatUiContext(tree, actionHistory);
+        } else {
+          result = "No UI elements detected.";
+        }
+      } else {
+        result = "UI tree inspection is supported on macOS.";
+      }
+      continue;
+    }
+    if (a === "drag" || a === "drag_path") {
+      const rawPoints =
+        a === "drag"
+          ? [
+              { x: s.x, y: s.y },
+              { x: s.x2, y: s.y2 },
+            ]
+          : s.points;
+      const pts = rawPoints.map((pt) => toScreenPoint(bounds, pt));
+      const button = s.button === "right" ? "right" : "left";
+      const mapPoint = (pt) =>
+        mac || driver.hypr ? pt : screen.dipToScreenPoint(pt);
+      const p0 = pts[0];
+      const moveFrames = config.slow ? 12 : 1;
+      const start = last;
+      for (let i = 1; i <= moveFrames; i++) {
+        await check();
+        last = {
+          x: Math.round(start.x + ((p0.x - start.x) * i) / moveFrames),
+          y: Math.round(start.y + ((p0.y - start.y) * i) / moveFrames),
+        };
+        await driver.move(mapPoint(last));
+        await delay(moveFrames > 1 ? 10 : 25);
+      }
+      if (visibility.park(last)) await delay(30);
+      await check();
+      if (driver.holdModifiers && driver.mouseDown) {
+        await driver.holdModifiers(s.modifiers || [], async (mask) => {
+          last = p0;
+          driver.mouseDown(mapPoint(last), button, mask);
+          try {
+            await delay(20);
+            for (let k = 1; k < pts.length; k++) {
+              const from = pts[k - 1];
+              const to = pts[k];
+              const dist = Math.hypot(to.x - from.x, to.y - from.y);
+              const segFrames =
+                a === "drag"
+                  ? s.frames ||
+                    (config.slow
+                      ? 24
+                      : Math.max(8, Math.min(30, Math.ceil(dist / 16))))
+                  : Math.max(1, Math.min(10, Math.ceil(dist / 22)));
+              for (let j = 1; j <= segFrames; j++) {
+                await check();
+                last = {
+                  x: Math.round(from.x + ((to.x - from.x) * j) / segFrames),
+                  y: Math.round(from.y + ((to.y - from.y) * j) / segFrames),
+                };
+                driver.mouseDrag(mapPoint(last), button, mask);
+                await delay(config.slow ? 14 : 10);
+              }
+            }
+          } finally {
+            driver.mouseUp(mapPoint(last), button, mask);
+          }
+        });
+      }
+      if (!localOnly) await delay(config.slow ? 180 : 30);
+      continue;
+    }
+    if (s.match && (a === "move" || pointerInput)) {
+      const matched = resolveTargetByText(lastUiTree, s.match);
+      if (matched) {
+        s.x = matched.x;
+        s.y = matched.y;
+        s.target = matched.id;
+      } else if (s.target == null && (s.x == null || s.y == null)) {
+        notes.push(
+          `No visible UI element matched "${s.match}". Call ui_tree, scroll to reveal it, or highlight with confirm-target and ask the user.`,
+        );
+        continue;
+      }
+    }
+    if (s.target != null && (a === "move" || pointerInput)) {
+      const resolved = resolveTarget(lastUiTree, s.target);
+      if (resolved) {
+        s.x = resolved.x;
+        s.y = resolved.y;
+      } else if (s.x == null || s.y == null) {
+        notes.push(
+          `Target #${s.target} not found in current UI elements. Do NOT guess a random coordinate — call ui_tree, zoom_inspect, or highlight your best candidate with a yellow box/circle (id:'confirm-target') and ask the user to confirm.`,
+        );
+        continue;
+      }
+    }
     if (s.x != null && (a === "move" || pointerInput)) {
-      const p = {
-        x:
-          bounds.x +
-          Math.min(bounds.width - 1, Math.round((s.x * bounds.width) / 1000)),
-        y:
-          bounds.y +
-          Math.min(bounds.height - 1, Math.round((s.y * bounds.height) / 1000)),
-      };
+      const p = toScreenPoint(bounds, s);
       const start = last;
       const frames = config.slow ? 16 : 1;
       for (let i = 1; i <= frames; i++) {
@@ -528,7 +912,8 @@ async function act(steps, localOnly = false) {
         );
         if (frames > 1) await delay(12);
       }
-      if (a.includes("click")) await delay(15);
+      if (frames === 1 && !a.includes("click")) await delay(25);
+      if (a.includes("click")) await delay(22);
       if (
         a.includes("click") ||
         (a === "scroll" && process.platform === "win32")
@@ -536,7 +921,10 @@ async function act(steps, localOnly = false) {
         observed = await check();
     }
     if (pointerInput) {
-      if (visibility.park(last)) {
+      const moved = !localOnly
+        ? visibility.dodge(last, primary().workArea)
+        : visibility.park(last);
+      if (moved) {
         await delay(35);
         observed = await check();
       }
@@ -544,14 +932,70 @@ async function act(steps, localOnly = false) {
         alignWindowsPointer(last, observed, screen, driver.move, mode);
     }
     if (a.includes("click")) {
+      let hit = null;
+      if (!localOnly && mac) {
+        hit = await hitTestUi(bounds, last);
+        const note = formatHitNote(s, hit);
+        if (note) notes.push(note);
+        if (
+          s.target == null &&
+          hit?.hit &&
+          ["statictext", "group", "image"].includes(hit.hit.r) &&
+          lastUiTree?.elements?.length
+        ) {
+          const inputs = lastUiTree.elements
+            .map((e, i) => ({ e, id: i + 1 }))
+            .filter(({ e }) =>
+              ["textarea", "input", "search", "combobox"].includes(e.r),
+            )
+            .slice(0, 4)
+            .map(({ e, id }) => `#${id} ${e.r} "${e.t}" (${e.x},${e.y})`);
+          if (inputs.length) {
+            notes.push(
+              `Tip: click(${s.x},${s.y}) hit ${hit.hit.r} instead of an input. Visible text inputs: ${inputs.join(" | ")}. Use target:<id> instead of guessing.`,
+            );
+          }
+        }
+      }
+      if (!localOnly && bounds.width && bounds.height) {
+        const nx = Math.max(
+          0,
+          Math.min(
+            1000,
+            Math.round(((last.x - bounds.x) * 1000) / bounds.width),
+          ),
+        );
+        const ny = Math.max(
+          0,
+          Math.min(
+            1000,
+            Math.round(((last.y - bounds.y) * 1000) / bounds.height),
+          ),
+        );
+        mark({
+          action: "circle",
+          id: "aim-ring",
+          x: nx,
+          y: ny,
+          r: 22,
+          color: "#38bdf8",
+          strokeWidth: 4,
+          ttl: 950,
+        });
+      }
       await driver.click(
         last,
         a === "right_click" ? "right" : "left",
         a === "double_click" ? 2 : 1,
       );
     }
-    if (a === "scroll") await driver.scroll(s.dy);
+    if (a === "scroll") {
+      // Scroll directly where the pointer already is (sidebars, lists, editors,
+      // split panes) unless Gemini passed an explicit x,y or target.
+      await driver.scroll(s.dy);
+    }
     if (a === "press") {
+      const times = s.repeat || 1;
       // Otherwise our global stop shortcut intercepts Escape before it
       // reaches the active app (e.g. leaving a text box in Excalidraw).
       const sendEscape =
@@ -559,7 +1003,19 @@ async function act(steps, localOnly = false) {
         globalShortcut.isRegistered("Escape");
       if (sendEscape) globalShortcut.unregister("Escape");
       try {
-        await driver.press(s.text);
+        for (let r = 0; r < times; r++) {
+          if (token !== epoch) throw Error("Cancelled");
+          try {
+            await driver.press(s.text);
+          } catch (e) {
+            if (/Unsupported shortcut/.test(e.message)) {
+              result = `Unsupported shortcut "${s.text}". Use primary, shift, ctrl, alt, enter, tab, escape, space, up/down/left/right, or a-z/0-9.`;
+              break;
+            }
+            throw e;
+          }
+          if (r + 1 < times) await delay(config.slow ? 120 : 18);
+        }
       } finally {
         if (sendEscape && token === epoch && (busy || voice)) watchEscape();
       }
@@ -571,9 +1027,37 @@ async function act(steps, localOnly = false) {
         await delay(12);
       }
     }
-    if (!localOnly) await delay(config.slow ? 250 : 55);
+    if (!localOnly) {
+      const navKey =
+        a === "press" &&
+        /^(?:primary\+[\[\]rtwl]|primary\+shift\+t|enter|return)$/i.test(
+          String(s.text || "").trim(),
+        );
+      await delay(
+        config.slow
+          ? 250
+          : navKey
+            ? 380
+            : a === "press" || a === "move"
+              ? 18
+              : 45,
+      );
+    }
   }
-  return result;
+  const combined = notes.length
+    ? result
+      ? [...notes, result].join(" | ")
+      : notes.join(" | ")
+    : result;
+  if (!localOnly) {
+    logEvent("tool-exec", {
+      steps: steps.map(summarizeStep),
+      result: combined.slice(0, 260),
+      app: lastUiTree?.app || "",
+      window: (lastUiTree?.window || "").slice(0, 80),
+    });
+  }
+  return combined;
 }
 function configured() {
   return Boolean(config.provider || availableKey(config));
@@ -609,6 +1093,7 @@ function connect() {
   }[mode];
   let settled;
   function prepare() {
+    if (compactVoice) return;
     if (visibility.park()) {
       tray.setToolTip(voice ? listeningTip() : tr("Opensky · Working"));
       settled = delay(55);
@@ -617,6 +1102,13 @@ function connect() {
   return (live = new Client(key, {
     prepare,
     provider: mode,
+    focusPlan:
+      mode === "gemini" &&
+      mac &&
+      fs.existsSync(focuscode.binary) &&
+      config.focusCode === true
+        ? focuscode.planDesktop
+        : undefined,
     model: modelSettings(config)[mode],
     ...(mode === "custom" ? { baseUrl: config.customBaseUrl } : {}),
     speed: config.speed,
@@ -630,9 +1122,25 @@ function connect() {
     cancel,
     shortcuts,
     act,
+    takeZoomImage: () => {
+      const img = pendingZoomImage;
+      pendingZoomImage = null;
+      return img;
+    },
+    context: desktopContext,
+    memory: getMemory(),
+    getHistory: syncHistory,
+    recordHistory,
+    clearOverlay: (id) => clearOverlay(id),
+    log: logEvent,
+    speak: (chunks) => ui("audioOut", chunks),
+    stopAudio: () => ui("audioStop"),
     done: finish,
-    preview: () => visibility?.restore(),
+    preview: () => {
+      if (!compactVoice && !busy) visibility?.restore();
+    },
     error: (message) => {
+      logEvent("client-error", message);
       stop(message);
       if (
         mode === "chatgpt" &&
@@ -647,6 +1155,8 @@ function connect() {
       ui("busy", true);
       watchEscape();
       status(text);
+      if (text && !/^(Thinking…|Listening…|Looking…)$/.test(text))
+        showCaption(text, "speaking");
     },
     frame: async (background = false) => {
       const token = epoch;
@@ -654,7 +1164,34 @@ function connect() {
       if (background !== true) prepare();
       await settled;
       if (token !== epoch) return "";
-      return media("frame");
+      if (
+        (mode === "gemini" || mode === "routerlive") &&
+        mac &&
+        systemPreferences.isTrustedAccessibilityClient(false) &&
+        (!lastUiTree || Date.now() - lastUiTreeAt > 1500)
+      ) {
+        if (!uiTreeRefreshing) {
+          uiTreeRefreshing = readUiTree(primary().bounds)
+            .then((tree) => {
+              if (tree) {
+                lastUiTree = tree;
+                lastUiTreeAt = Date.now();
+              }
+            })
+            .catch(() => {})
+            .finally(() => {
+              uiTreeRefreshing = null;
+            });
+        }
+        await uiTreeRefreshing;
+      }
+      if (token !== epoch) return "";
+      const marks =
+        (mode === "gemini" || mode === "routerlive") &&
+        lastUiTree?.elements?.length
+          ? buildFrameMarks(lastUiTree, 85)
+          : undefined;
+      return media("frame", marks);
     },
     arm,
   }));
@@ -693,12 +1230,28 @@ ipcMain.handle("save", (_, prefs) => {
 });
 ipcMain.on("resize", (_, h) => {
   if (bar.isDestroyed()) return;
+  if (compactVoice) return;
   const height = Math.max(82, Math.min(670, Math.ceil(h)));
   const bounds = bar.getBounds();
   const area = screen.getDisplayMatching(bounds).workArea;
   const y = Math.max(area.y, Math.min(bounds.y, area.y + area.height - height));
   if (bounds.height !== height || bounds.y !== y)
     bar.setBounds({ ...bounds, y, width: 480, height });
+});
+ipcMain.on("compactHeight", (_, h) => {
+  if (bar.isDestroyed() || !compactVoice) return;
+  const height = Math.max(124, Math.min(220, Math.ceil(h)));
+  const bounds = bar.getBounds();
+  const area = screen.getDisplayMatching(bounds).workArea;
+  const y = Math.max(area.y, Math.min(bounds.y, area.y + area.height - height));
+  if (bounds.height !== height || bounds.y !== y) {
+    bar.setResizable(true);
+    try {
+      bar.setBounds({ x: bounds.x, y, width: bounds.width, height });
+    } finally {
+      bar.setResizable(false);
+    }
+  }
 });
 ipcMain.on("stop", () => stop());
 ipcMain.on("hide", () => {
@@ -734,6 +1287,8 @@ ipcMain.handle("voice", async (_, automatic = false) => {
     throw e;
   }
   if (requested !== epoch) return;
+  setCompactBar(true);
+  ui("compact", true);
   if (client.voiceReady) {
     watchEscape();
     ui("busy", true);
@@ -748,17 +1303,43 @@ ipcMain.handle("voice", async (_, automatic = false) => {
               ? tr("Loading MiniCPM Live…")
               : tr("Checking local Whisper…"),
     );
+    await desktopContext().catch(() => {});
+    if (requested !== epoch) return;
     await client.voiceReady();
   }
   if (requested !== epoch) return;
   await release();
   if (requested !== epoch) return;
+  const rate = client.rate || 24000;
+  let usingNativeMic = false;
+  if (mac && (app.isPackaged || process.env.OPENSKY_NATIVE_MIC === "1")) {
+    stopNativeMic();
+    try {
+      nativeMic = await startNativeMic(
+        rate,
+        (chunk) => {
+          if (voice) live?.audio(chunk);
+        },
+        (err) => logEvent("mic-vpio-err", err),
+      );
+      if (requested !== epoch) {
+        stopNativeMic();
+        return;
+      }
+      usingNativeMic = true;
+      logEvent("voice-start", { mode: "vpio", rate });
+    } catch (e) {
+      logEvent("mic-vpio-fallback", e.message);
+      stopNativeMic();
+    }
+  }
   voice = true;
+  setCompactBar(true);
   ui("busy", false);
   tray.setToolTip(listeningTip());
   watchEscape();
   status(tr("Listening…"));
-  return { capture: !driver.hypr, rate: client.rate || 24000 };
+  return { capture: !driver.hypr, rate, nativeMic: usingNativeMic };
 });
 // Prepare the local CLI during typing. No microphone, frames or prompt are sent.
 ipcMain.on("warm", () => {
@@ -791,6 +1372,12 @@ ipcMain.on("warm", () => {
 });
 ipcMain.on("command", async (_, input) => {
   if (!input.trim()) return;
+  // Typed input during a Gemini task steers the task instead of cancelling it.
+  if (live?.steer?.(input)) {
+    steeredAt = Date.now();
+    await release();
+    return;
+  }
   const step = shortcuts.match(input, config.language);
   if (!step && !configured()) {
     ui("setup", input);
@@ -813,6 +1400,7 @@ ipcMain.on("command", async (_, input) => {
       if (token !== epoch) return;
       const result = await act([step], true);
       if (token === epoch) {
+        recordHistory(input, [step], result || "");
         shortcuts.completed(step);
         finish(result || tr("Done"));
       }
@@ -843,6 +1431,7 @@ function windowFor(file, options) {
   });
   win.setAlwaysOnTop(true, "floating");
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  if (mac) win.setContentProtection(true);
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (e) => e.preventDefault());
   win.loadFile(path.join(__dirname, file + ".html"));
@@ -927,12 +1516,14 @@ else
         bar.hide();
       } else show();
     });
-    screen.on("display-metrics-changed", () =>
-      position(bar.getBounds().height),
-    );
+    screen.on("display-metrics-changed", () => {
+      if (compactVoice) setCompactBar(true);
+      else position(bar.getBounds().height);
+    });
     bar.once("ready-to-show", show);
     bar.on("closed", () => {
       disarm();
+      stopNativeMic();
       clearTimeout(clearMarks);
       live?.close();
       auth?.close();
@@ -940,6 +1531,7 @@ else
     });
   });
 app.on("will-quit", () => {
+  stopNativeMic();
   live?.close();
   auth?.close();
   globalShortcut.unregisterAll();

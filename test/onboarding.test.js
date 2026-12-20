@@ -194,6 +194,21 @@ test("a covered target parks the bar once and restores it without taking focus",
   v.park();
   v.restore();
   assert(!visible);
+
+  // dodge moves the bar away from conflicting clicks without hiding it
+  let bounds = { x: 560, y: 12, width: 390, height: 124 };
+  const area = { x: 0, y: 0, width: 1512, height: 982 };
+  const dodgeBar = {
+    getBounds: () => bounds,
+    setBounds: (next) => (bounds = next),
+    isVisible: () => true,
+  };
+  const dv = new Visibility(dodgeBar);
+  assert.equal(dv.dodge({ x: 50, y: 500 }, area), false);
+  assert.equal(dv.dodge({ x: 700, y: 60 }, area), true);
+  assert.equal(bounds.x, 1512 - 390 - 16);
+  assert.equal(dv.dodge({ x: 1200, y: 60 }, area), true);
+  assert.equal(bounds.x, 16);
 });
 test("OpenRouter voice, vision, action feedback and text use the selected model", async () => {
   const calls = [],
