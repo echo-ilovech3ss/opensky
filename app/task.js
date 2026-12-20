@@ -69,6 +69,8 @@ function describeStep(step) {
       return `open(${JSON.stringify(String(step.text ?? ""))})`;
     case "terminal":
       return `terminal(${JSON.stringify(String(step.text ?? "").slice(0, 48))})`;
+    case "say":
+      return `say(${JSON.stringify(String(step.text ?? "").slice(0, 48))})`;
     case "drag":
       return `drag(${step.x},${step.y}->${step.x2},${step.y2})`;
     default:

@@ -138,6 +138,9 @@ function saveConfig(config, prefs, storage, env = process.env) {
     ...(typeof prefs.fullAccess === "boolean"
       ? { fullAccess: prefs.fullAccess }
       : {}),
+    ...(typeof prefs.virtualCursor === "boolean"
+      ? { virtualCursor: prefs.virtualCursor }
+      : {}),
   };
   if (id === "gemini" && typeof prefs.focusCode === "boolean")
     next.focusCode = prefs.focusCode;

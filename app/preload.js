@@ -1,7 +1,7 @@
 const { contextBridge, ipcRenderer: ipc } = require("electron");
 contextBridge.exposeInMainWorld("sky", {
   on: (name, fn) => {
-    if (["ui", "mark", "clear", "caption"].includes(name))
+    if (["ui", "mark", "clear", "caption", "aiCursor"].includes(name))
       ipc.on(name, (_, ...args) => fn(...args));
   },
   send: (name, ...args) => {
@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld("sky", {
         "checkUpdates",
         "automaticUpdates",
         "fullAccess",
+        "virtualCursor",
         "pointerMode",
         "account",
         "routerModels",

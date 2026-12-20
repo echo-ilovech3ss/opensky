@@ -343,6 +343,58 @@ sky.on("caption", (msg) => {
   }, hold);
 });
 
+let aiCursorTimer = null;
+let trailTimer = null;
+let trailPoints = [];
+sky.on("aiCursor", (msg) => {
+  const cur = document.getElementById("sky-ai-cursor");
+  const trail = document.getElementById("sky-drag-trail");
+  const poly = document.getElementById("sky-drag-poly");
+  if (!cur) return;
+  clearTimeout(aiCursorTimer);
+  if (msg?.action === "hide") {
+    cur.classList.remove("visible", "clicking");
+    if (trail) trail.classList.remove("visible");
+    trailPoints = [];
+    return;
+  }
+  const px = Math.max(
+    0,
+    Math.min(innerWidth, (Number(msg?.x) * innerWidth) / 1000),
+  );
+  const py = Math.max(
+    0,
+    Math.min(innerHeight, (Number(msg?.y) * innerHeight) / 1000),
+  );
+  cur.classList.toggle("instant", !!msg?.dragging);
+  cur.style.transform = `translate3d(${px}px, ${py}px, 0)`;
+  cur.classList.add("visible");
+  if (msg?.label != null) {
+    const tag = cur.querySelector(".ai-tag");
+    if (tag) tag.textContent = msg.label || "Opensky";
+  }
+  if (msg?.clicking) {
+    cur.classList.remove("clicking");
+    void cur.offsetWidth;
+    cur.classList.add("clicking");
+  }
+  if (msg?.dragging && trail && poly) {
+    if (msg.trailReset) trailPoints = [];
+    trailPoints.push(`${px.toFixed(1)},${py.toFixed(1)}`);
+    if (trailPoints.length > 96) trailPoints.shift();
+    poly.setAttribute("points", trailPoints.join(" "));
+    trail.classList.add("visible");
+    clearTimeout(trailTimer);
+    trailTimer = setTimeout(() => {
+      trail.classList.remove("visible");
+      trailPoints = [];
+    }, 650);
+  }
+  aiCursorTimer = setTimeout(() => {
+    cur.classList.remove("visible", "clicking");
+  }, 3200);
+});
+
 sky.on("clear", (opts) => clearAllMarks(opts));
 sky.on("mark", (s) => {
   const key = s._key || s.id || `${s.action}:${Date.now()}:${Math.random()}`;

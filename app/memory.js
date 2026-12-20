@@ -1,18 +1,36 @@
 // Persistent cross-session memory for Opensky (mode 0600 JSON on disk).
-// Survives turn resets, reconnects, and full app restarts.
+// Survives turn resets, context compression, reconnects, and full app restarts.
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 
-const MAX_FACTS = 60;
-const MAX_TASKS = 20;
-const MAX_TEXT = 320;
+const MAX_FACTS = 120;
+const MAX_TASKS = 40;
+const MAX_TEXT = 360;
 
 function clean(value, max = MAX_TEXT) {
   return String(value ?? "")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, max);
+}
+
+function normalizeTokens(text) {
+  return new Set(
+    String(text || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim()
+      .split(/\s+/)
+      .filter((t) => t.length >= 2),
+  );
+}
+
+function tokenOverlap(a, b) {
+  if (!a.size || !b.size) return 0;
+  let shared = 0;
+  for (const tok of a) if (b.has(tok)) shared++;
+  return shared / Math.min(a.size, b.size);
 }
 
 class MemoryStore {
@@ -35,8 +53,10 @@ class MemoryStore {
           .map((f) => ({
             id:
               typeof f.id === "string" ? f.id : crypto.randomUUID().slice(0, 8),
+            key: typeof f.key === "string" && f.key ? clean(f.key, 60) : null,
             text: clean(f.text),
             tag: clean(f.tag || "note", 40) || "note",
+            hits: Number.isInteger(f.hits) && f.hits >= 0 ? f.hits : 0,
             updatedAt:
               typeof f.updatedAt === "string"
                 ? f.updatedAt
@@ -68,38 +88,77 @@ class MemoryStore {
         recursive: true,
         mode: 0o700,
       });
-      const tmp = `${this.filePath}.tmp`;
+      const tmp = `${this.filePath}.${process.pid}.tmp`;
       const payload = JSON.stringify(
-        { version: 1, facts: this.facts, tasks: this.tasks },
+        { version: 2, facts: this.facts, tasks: this.tasks },
         null,
         2,
       );
-      fs.writeFileSync(tmp, payload, { encoding: "utf8", mode: 0o600 });
-      fs.chmodSync(tmp, 0o600);
-      fs.renameSync(tmp, this.filePath);
+      const fd = fs.openSync(tmp, "w", 0o600);
+      try {
+        fs.writeFileSync(fd, payload, "utf8");
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+      if (process.platform !== "win32") {
+        fs.chmodSync(tmp, 0o600);
+      }
+      // Atomic rename with brief retry for Windows antivirus/indexer locks.
+      let lastErr = null;
+      for (let attempt = 0; attempt < 4; attempt++) {
+        try {
+          fs.renameSync(tmp, this.filePath);
+          lastErr = null;
+          break;
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      if (lastErr) throw lastErr;
     } catch {
       // Non-fatal: keep in-memory state working even if disk is read-only.
     }
   }
 
-  remember(text, tag = "note") {
+  remember(text, tag = "note", key = null) {
     const cleaned = clean(text);
     if (!cleaned) return { ok: false, error: "Nothing to remember." };
     const cleanTag = clean(tag || "note", 40) || "note";
-    const key = cleaned.toLowerCase();
-    const existing = this.facts.find((f) => f.text.toLowerCase() === key);
+    const cleanKey = key ? clean(key, 60).toLowerCase() : null;
+    const textLow = cleaned.toLowerCase();
+    const tokens = normalizeTokens(cleaned);
+
+    // Match by explicit key first, then exact text match, then near-duplicate within same tag.
+    let existing = cleanKey
+      ? this.facts.find((f) => f.key && f.key.toLowerCase() === cleanKey)
+      : null;
+    if (!existing) {
+      existing = this.facts.find((f) => f.text.toLowerCase() === textLow);
+    }
+    if (!existing && tokens.size >= 3) {
+      existing = this.facts.find(
+        (f) =>
+          f.tag.toLowerCase() === cleanTag.toLowerCase() &&
+          tokenOverlap(normalizeTokens(f.text), tokens) >= 0.8,
+      );
+    }
+
     const now = new Date().toISOString();
     if (existing) {
       existing.text = cleaned;
       existing.tag = cleanTag;
+      if (cleanKey) existing.key = cleanKey;
       existing.updatedAt = now;
       this.save();
       return { ok: true, entry: existing, updated: true };
     }
     const entry = {
       id: crypto.randomUUID().slice(0, 8),
+      key: cleanKey,
       text: cleaned,
       tag: cleanTag,
+      hits: 0,
       updatedAt: now,
     };
     this.facts.push(entry);
@@ -114,31 +173,87 @@ class MemoryStore {
     const q = clean(query).toLowerCase();
     if (!q) return { ok: false, removed: 0, error: "Specify what to forget." };
     const before = this.facts.length;
-    this.facts = this.facts.filter(
-      (f) => f.id.toLowerCase() !== q && !f.text.toLowerCase().includes(q),
-    );
+    const removedTexts = [];
+    this.facts = this.facts.filter((f) => {
+      const match =
+        f.id.toLowerCase() === q ||
+        (f.key && f.key.toLowerCase() === q) ||
+        f.text.toLowerCase().includes(q);
+      if (match) removedTexts.push(f.text.toLowerCase());
+      return !match;
+    });
     const removed = before - this.facts.length;
-    if (removed > 0) this.save();
-    return { ok: true, removed };
+    const beforeTasks = this.tasks.length;
+    this.tasks = this.tasks.filter((t) => {
+      const hay = `${t.goal} ${t.summary}`.toLowerCase();
+      if (hay.includes(q)) return false;
+      for (const rt of removedTexts) {
+        if (rt && rt.length >= 4 && hay.includes(rt)) return false;
+      }
+      return true;
+    });
+    const tasksRemoved = beforeTasks - this.tasks.length;
+    if (removed > 0 || tasksRemoved > 0) this.save();
+    return { ok: true, removed, tasksRemoved };
+  }
+
+  clear() {
+    this.facts = [];
+    this.tasks = [];
+    this.save();
+    return { ok: true };
+  }
+
+  stats() {
+    return { facts: this.facts.length, tasks: this.tasks.length };
   }
 
   recall(query = "") {
     const q = clean(query).toLowerCase();
-    const facts = q
-      ? this.facts.filter(
-          (f) =>
-            f.text.toLowerCase().includes(q) || f.tag.toLowerCase().includes(q),
-        )
-      : this.facts;
-    const tasks = q
-      ? this.tasks.filter(
-          (t) =>
-            t.goal.toLowerCase().includes(q) ||
-            t.summary.toLowerCase().includes(q) ||
-            t.app.toLowerCase().includes(q),
-        )
-      : this.tasks;
-    return { facts: facts.slice(-25), tasks: tasks.slice(-12) };
+    if (!q) {
+      return {
+        facts: this.facts.slice(-30),
+        tasks: this.tasks.slice(-12),
+      };
+    }
+    const qTokens = normalizeTokens(q);
+    const scoreFact = (f) => {
+      const t = f.text.toLowerCase();
+      const tag = f.tag.toLowerCase();
+      const key = (f.key || "").toLowerCase();
+      if (key === q || f.id.toLowerCase() === q) return 100;
+      if (t.includes(q)) return 80;
+      if (tag === q || tag.includes(q)) return 55;
+      if (qTokens.size) {
+        const fTokens = normalizeTokens(f.text + " " + f.tag);
+        let hits = 0;
+        for (const tok of qTokens) if (fTokens.has(tok)) hits++;
+        if (hits > 0) return Math.round((hits / qTokens.size) * 45);
+      }
+      return 0;
+    };
+    const scoredFacts = this.facts
+      .map((f, i) => ({ f, s: scoreFact(f), i }))
+      .filter((x) => x.s > 0)
+      .sort((a, b) => b.s - a.s || b.i - a.i)
+      .slice(0, 25);
+
+    let bumped = false;
+    for (const x of scoredFacts) {
+      x.f.hits = (x.f.hits || 0) + 1;
+      bumped = true;
+    }
+    if (bumped) this.save();
+
+    const tasks = this.tasks
+      .filter(
+        (t) =>
+          t.goal.toLowerCase().includes(q) ||
+          t.summary.toLowerCase().includes(q) ||
+          t.app.toLowerCase().includes(q),
+      )
+      .slice(-12);
+    return { facts: scoredFacts.map((x) => x.f), tasks };
   }
 
   recordTask(goal, summary = "", app = "") {
@@ -173,13 +288,14 @@ class MemoryStore {
     const lines = [];
     if (this.facts.length) {
       lines.push("Saved facts & user preferences:");
-      for (const f of this.facts.slice(-30)) {
-        lines.push(`- [${f.tag}] ${f.text}`);
+      for (const f of this.facts.slice(-40)) {
+        const keyPart = f.key ? ` (${f.key})` : "";
+        lines.push(`- [${f.tag}]${keyPart} ${f.text}`);
       }
     }
     if (this.tasks.length) {
       lines.push("Recent completed tasks (oldest to newest):");
-      for (const t of this.tasks.slice(-10)) {
+      for (const t of this.tasks.slice(-12)) {
         const appPart = t.app ? ` [${t.app}]` : "";
         const sumPart = t.summary ? ` -> ${t.summary}` : "";
         lines.push(`- ${t.goal}${appPart}${sumPart}`);

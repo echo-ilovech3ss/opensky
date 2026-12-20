@@ -111,6 +111,7 @@ const actions = [
   "copy_region",
   "record",
   "terminal",
+  "say",
   "wait",
 ];
 const windowPresets = [
@@ -593,7 +594,7 @@ function validate(steps) {
       s.text = chord;
     }
     if (
-      ["open", "type", "press", "terminal"].includes(a) &&
+      ["open", "type", "press", "terminal", "say"].includes(a) &&
       (typeof s.text !== "string" || !s.text || s.text.length > 5000)
     )
       throw Error("Invalid text");

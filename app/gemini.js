@@ -853,9 +853,13 @@ class Gemini {
       let out = "Persistent memory is unavailable.";
       if (this.memory) {
         if (op === "remember") {
-          const res = this.memory.remember(c.args?.text, c.args?.tag);
+          const res = this.memory.remember(
+            c.args?.text,
+            c.args?.tag,
+            c.args?.key,
+          );
           out = res.ok
-            ? `${res.updated ? "Updated" : "Saved"} memory [${res.entry.tag}]: ${res.entry.text}`
+            ? `${res.updated ? "Updated" : "Saved"} memory [${res.entry.tag}]${res.entry.key ? ` (${res.entry.key})` : ""}: ${res.entry.text}`
             : res.error || "Could not save memory.";
         } else if (op === "forget") {
           const res = this.memory.forget(c.args?.query);
@@ -885,6 +889,9 @@ class Gemini {
         ? this.screen.previous.slice(jpeg.length)
         : "";
       const progress = this.task.active ? this.task.context() : "";
+      turn.toolTurn = this.direct;
+      turn.rounds += 1;
+      this.deadline(turn);
       for (const msg of this.wire.results(
         [
           {

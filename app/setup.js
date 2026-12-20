@@ -649,6 +649,7 @@ async function openSettings(saved, reconnect = false) {
   $("preferences").value = prefs.preferences;
   $("focusCode").checked = !!prefs.focusCode;
   $("fullAccess").checked = !!prefs.fullAccess;
+  $("virtualCursor").checked = prefs.virtualCursor !== false;
   $("slow").checked = prefs.slow;
   $("autoListen").checked = prefs.autoListen;
   tabs("Connection");
@@ -718,6 +719,7 @@ async function save(listen) {
       preferences: $("preferences").value,
       focusCode: $("focusCode").checked,
       fullAccess: $("fullAccess").checked,
+      virtualCursor: $("virtualCursor").checked,
       slow: $("slow").checked,
       autoListen: canSpeak() && $("autoListen").checked && (!first || start),
     });
@@ -796,6 +798,19 @@ $("fullAccess").onchange = async () => {
     prefs.fullAccess = toggle.checked;
   } catch (e) {
     toggle.checked = prefs.fullAccess;
+    warning(message(e));
+  } finally {
+    toggle.disabled = false;
+  }
+};
+$("virtualCursor").onchange = async () => {
+  const toggle = $("virtualCursor");
+  toggle.disabled = true;
+  try {
+    await sky.invoke("virtualCursor", toggle.checked);
+    prefs.virtualCursor = toggle.checked;
+  } catch (e) {
+    toggle.checked = prefs.virtualCursor;
     warning(message(e));
   } finally {
     toggle.disabled = false;

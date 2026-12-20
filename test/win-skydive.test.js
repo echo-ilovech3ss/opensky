@@ -126,3 +126,71 @@ test("saveConfig persists fullAccess flag cleanly", () => {
   );
   assert.equal(saved.fullAccess, true);
 });
+
+test("MemoryStore v2 supports key-based updates, dedup, ranked recall, and forget by key", () => {
+  const { MemoryStore } = require("../app/memory");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "opensky-mem-v2-"));
+  const file = path.join(tmp, "memory.json");
+  try {
+    const m = new MemoryStore(file);
+    m.remember("Use Zen Browser", "site", "default_browser");
+    const upd = m.remember("Use Firefox Browser", "site", "default_browser");
+    assert.equal(upd.updated, true);
+    assert.equal(m.stats().facts, 1);
+
+    // Near-duplicate dedup within same tag
+    m.remember("Prefer terminal commands during Rocket League", "gaming");
+    const dup = m.remember(
+      "Prefer terminal commands during Rocket League matches",
+      "gaming",
+    );
+    assert.equal(dup.updated, true);
+    assert.equal(m.stats().facts, 2);
+
+    // Reload from disk and verify ranked recall + forget by key
+    const r = new MemoryStore(file);
+    const hits = r.recall("Rocket League terminal");
+    assert.equal(hits.facts.length, 1);
+    assert.match(hits.facts[0].text, /Rocket League/);
+
+    const forgot = r.forget("default_browser");
+    assert.equal(forgot.removed, 1);
+    assert.equal(r.stats().facts, 1);
+
+    // Forget also scrubs matching recent tasks so deleted secrets never leak back.
+    r.remember("Temp secret TokenXYZ99", "secret", "temp_tok");
+    r.recordTask("Remember temp_tok TokenXYZ99", "Saved TokenXYZ99");
+    const scrubbed = r.forget("temp_tok");
+    assert.equal(scrubbed.removed, 1);
+    assert.equal(scrubbed.tasksRemoved, 1);
+    assert.equal(/TokenXYZ99/.test(r.context()), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("motion helpers produce smooth eased drag and Catmull-Rom curve points", () => {
+  const {
+    easeInOutCubic,
+    interpolateDrag,
+    catmullRomPoints,
+  } = require("../app/motion");
+  assert.equal(easeInOutCubic(0), 0);
+  assert.equal(easeInOutCubic(1), 1);
+  assert.ok(easeInOutCubic(0.1) < 0.1);
+  assert.ok(easeInOutCubic(0.9) > 0.9);
+  const seg = interpolateDrag({ x: 0, y: 0 }, { x: 100, y: 200 }, 20);
+  assert.equal(seg.length, 20);
+  assert.deepEqual(seg.at(-1), { x: 100, y: 200 });
+  const curved = catmullRomPoints(
+    [
+      { x: 0, y: 0 },
+      { x: 50, y: 80 },
+      { x: 100, y: 20 },
+    ],
+    4,
+  );
+  assert.equal(curved.length, 9);
+  assert.deepEqual(curved[0], { x: 0, y: 0 });
+  assert.deepEqual(curved.at(-1), { x: 100, y: 20 });
+});

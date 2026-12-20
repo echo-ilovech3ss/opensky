@@ -460,6 +460,8 @@ function summarizeStep(s) {
       return `draw(${s.id || "scene"}, ${s.shapes?.length || 0} shapes)`;
     case "terminal":
       return `terminal(${JSON.stringify(String(s.text ?? "").slice(0, 48))})`;
+    case "say":
+      return `say(${JSON.stringify(String(s.text ?? "").slice(0, 48))})`;
     default:
       return s.action;
   }
@@ -495,6 +497,7 @@ function resolveTargetByText(tree, query) {
   for (let i = 0; i < tree.elements.length; i++) {
     const el = tree.elements[i];
     if (!Number.isFinite(el.x) || !Number.isFinite(el.y)) continue;
+    if (el.disabled || el.occluded) continue;
     const t = norm(el.t);
     if (!t) continue;
     let score = 0;
@@ -513,6 +516,7 @@ function resolveTargetByText(tree, query) {
     }
     if (!score) continue;
     score += roleBonus(el.r);
+    if (el.inModal) score += 20;
     if (score > bestScore) {
       bestScore = score;
       best = el;

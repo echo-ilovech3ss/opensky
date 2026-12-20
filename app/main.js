@@ -58,6 +58,7 @@ const {
   findWinApp,
 } = require("./win-ui");
 const { isFullAccess, runTerminal } = require("./shell-tool");
+const { interpolateDrag, catmullRomPoints } = require("./motion");
 const LocalVision = require("./local-vision");
 const MiniCPM = require("./minicpm");
 const { Vercel, CustomGateway, gatewayModels } = require("./vercel");
@@ -286,11 +287,39 @@ ipcMain.handle("automaticUpdates", (_, enabled) => {
   config = next;
   updates.schedule(next.automaticUpdates);
 });
+function useVirtualCursor() {
+  if (typeof config.virtualCursor === "boolean") return config.virtualCursor;
+  return process.platform === "win32";
+}
+function showAiCursor(bounds, pt, opts = {}) {
+  if (!overlay || overlay.isDestroyed() || !bounds?.width || !bounds?.height)
+    return;
+  if (!overlay.isVisible()) overlay.setBounds(primary().bounds);
+  overlay.showInactive();
+  const nx = Math.max(
+    0,
+    Math.min(1000, Math.round(((pt.x - bounds.x) * 1000) / bounds.width)),
+  );
+  const ny = Math.max(
+    0,
+    Math.min(1000, Math.round(((pt.y - bounds.y) * 1000) / bounds.height)),
+  );
+  overlay.webContents.send("aiCursor", { x: nx, y: ny, ...opts });
+}
 ipcMain.handle("fullAccess", (_, enabled) => {
   const next = { ...config, fullAccess: enabled === true };
   fs.writeFileSync(configPath, JSON.stringify(next), { mode: 0o600 });
   config = next;
   logEvent("full-access-toggle", { enabled: next.fullAccess });
+});
+ipcMain.handle("virtualCursor", (_, enabled) => {
+  const next = { ...config, virtualCursor: enabled === true };
+  fs.writeFileSync(configPath, JSON.stringify(next), { mode: 0o600 });
+  config = next;
+  if (!next.virtualCursor && overlay && !overlay.isDestroyed()) {
+    overlay.webContents.send("aiCursor", { action: "hide" });
+  }
+  logEvent("virtual-cursor-toggle", { enabled: next.virtualCursor });
 });
 function settings() {
   return {
@@ -311,6 +340,7 @@ function settings() {
     focusAvailable: mac && fs.existsSync(focuscode.binary),
     focusCode: !!config.focusCode,
     fullAccess: isFullAccess(config),
+    virtualCursor: useVirtualCursor(),
     slow: !!config.slow,
     pointerMode: pointerMode(config.pointerMode),
     speed: config.speed || "",
@@ -536,6 +566,7 @@ function arm() {
         moved = watchMovement(config.pointerMode);
         return;
       }
+      if (useVirtualCursor() && !bar.isFocused()) return;
       if (moved(current) || driver.typing() || bar.isFocused()) {
         live?.interrupt();
         finish("Paused · You took control");
@@ -704,6 +735,8 @@ async function act(steps, localOnly = false) {
     pendingZoomImage = null;
     beforeActionTree = lastUiTree;
   }
+  const vCursor = useVirtualCursor();
+  const useWinBg = vCursor && process.platform === "win32" && !!driver.bgClick;
   const check = async () => {
     let steered = false;
     while (
@@ -717,11 +750,8 @@ async function act(steps, localOnly = false) {
     const current = await cursor();
     if (token !== epoch) throw Error("Cancelled");
     if (steered) last = current;
-    if (
-      movedDuringAction(mode, last, current) ||
-      bar.isFocused() ||
-      driver.typing()
-    )
+    if (bar.isFocused()) throw Error("Paused · You took control");
+    if (!vCursor && (movedDuringAction(mode, last, current) || driver.typing()))
       throw Error("Paused · You took control");
     return current;
   };
@@ -737,6 +767,7 @@ async function act(steps, localOnly = false) {
         "open",
         "record",
         "terminal",
+        "say",
         "wait",
         "ui_tree",
         "zoom_inspect",
@@ -760,6 +791,17 @@ async function act(steps, localOnly = false) {
         log: logEvent,
       });
       notes.push(out);
+      continue;
+    }
+    if (a === "say") {
+      const msg = String(s.text || "")
+        .trim()
+        .slice(0, 400);
+      if (msg) {
+        showCaption(msg, "speaking");
+        logEvent("say", msg);
+        notes.push(`Displayed non-blocking status: "${msg}"`);
+      }
       continue;
     }
     if (overlayActions.includes(a)) {
@@ -868,30 +910,50 @@ async function act(steps, localOnly = false) {
               { x: s.x2, y: s.y2 },
             ]
           : s.points;
-      const pts = rawPoints.map((pt) => toScreenPoint(bounds, pt));
+      const basePts = rawPoints.map((pt) => toScreenPoint(bounds, pt));
+      const pts = a === "drag_path" ? catmullRomPoints(basePts, 6) : basePts;
       const button = s.button === "right" ? "right" : "left";
       const mapPoint = (pt) =>
         mac || driver.hypr ? pt : screen.dipToScreenPoint(pt);
       const p0 = pts[0];
-      const moveFrames = config.slow ? 12 : 1;
-      const start = last;
-      for (let i = 1; i <= moveFrames; i++) {
+      const moveFrames = config.slow ? 18 : 10;
+      const startPt = last;
+      for (const pt of interpolateDrag(startPt, p0, moveFrames)) {
         await check();
-        last = {
-          x: Math.round(start.x + ((p0.x - start.x) * i) / moveFrames),
-          y: Math.round(start.y + ((p0.y - start.y) * i) / moveFrames),
-        };
-        await driver.move(mapPoint(last));
-        await delay(moveFrames > 1 ? 10 : 25);
+        last = pt;
+        if (!localOnly) showAiCursor(bounds, last, { label: "Opensky" });
+        if (useWinBg) driver.bgMove?.(mapPoint(last));
+        else await driver.move(mapPoint(last));
+        await delay(config.slow ? 10 : 6);
       }
-      if (visibility.park(last)) await delay(30);
+      if (!useWinBg && visibility.park(last)) await delay(30);
       await check();
-      if (driver.holdModifiers && driver.mouseDown) {
-        await driver.holdModifiers(s.modifiers || [], async (mask) => {
+      const sendDown = (pt, mask) =>
+        useWinBg
+          ? driver.bgMouseDown(mapPoint(pt), button)
+          : driver.mouseDown(mapPoint(pt), button, mask);
+      const sendDrag = (pt, mask) =>
+        useWinBg
+          ? driver.bgMouseDrag(mapPoint(pt), button)
+          : driver.mouseDrag(mapPoint(pt), button, mask);
+      const sendUp = (pt, mask) =>
+        useWinBg
+          ? driver.bgMouseUp(mapPoint(pt), button)
+          : driver.mouseUp(mapPoint(pt), button, mask);
+      if (useWinBg || (driver.holdModifiers && driver.mouseDown)) {
+        const savedPhysical =
+          !useWinBg && vCursor ? driver.getCursorPos?.() : null;
+        const execDrag = async (mask = 0) => {
           last = p0;
-          driver.mouseDown(mapPoint(last), button, mask);
+          if (!localOnly)
+            showAiCursor(bounds, last, {
+              dragging: true,
+              trailReset: true,
+              label: "Dragging",
+            });
+          sendDown(last, mask);
           try {
-            await delay(20);
+            await delay(14);
             for (let k = 1; k < pts.length; k++) {
               const from = pts[k - 1];
               const to = pts[k];
@@ -900,25 +962,35 @@ async function act(steps, localOnly = false) {
                 a === "drag"
                   ? s.frames ||
                     (config.slow
-                      ? 24
-                      : Math.max(8, Math.min(30, Math.ceil(dist / 16))))
-                  : Math.max(1, Math.min(10, Math.ceil(dist / 22)));
-              for (let j = 1; j <= segFrames; j++) {
+                      ? 38
+                      : Math.max(16, Math.min(48, Math.ceil(dist / 10))))
+                  : Math.max(2, Math.min(6, Math.ceil(dist / 14)));
+              for (const pt of interpolateDrag(from, to, segFrames)) {
                 await check();
-                last = {
-                  x: Math.round(from.x + ((to.x - from.x) * j) / segFrames),
-                  y: Math.round(from.y + ((to.y - from.y) * j) / segFrames),
-                };
-                driver.mouseDrag(mapPoint(last), button, mask);
-                await delay(config.slow ? 14 : 10);
+                last = pt;
+                if (!localOnly)
+                  showAiCursor(bounds, last, {
+                    dragging: true,
+                    label: "Dragging",
+                  });
+                sendDrag(last, mask);
+                await delay(config.slow ? 11 : 7);
               }
             }
           } finally {
-            driver.mouseUp(mapPoint(last), button, mask);
+            sendUp(last, mask);
+            if (!localOnly) showAiCursor(bounds, last, { label: "Opensky" });
+            if (savedPhysical) {
+              try {
+                driver.move(savedPhysical);
+              } catch {}
+            }
           }
-        });
+        };
+        if (useWinBg) await execDrag(0);
+        else await driver.holdModifiers(s.modifiers || [], execDrag);
       }
-      if (!localOnly) await delay(config.slow ? 180 : 30);
+      if (!localOnly) await delay(config.slow ? 140 : 25);
       continue;
     }
     if (s.match && (a === "move" || pointerInput)) {
@@ -949,27 +1021,31 @@ async function act(steps, localOnly = false) {
     if (s.x != null && (a === "move" || pointerInput)) {
       const p = toScreenPoint(bounds, s);
       const start = last;
-      const frames = config.slow ? 16 : 1;
-      for (let i = 1; i <= frames; i++) {
+      const frames = config.slow ? 16 : useVirtualCursor() ? 10 : 1;
+      for (const pt of interpolateDrag(start, p, frames)) {
         await check();
-        last = {
-          x: Math.round(start.x + ((p.x - start.x) * i) / frames),
-          y: Math.round(start.y + ((p.y - start.y) * i) / frames),
-        };
-        await driver.move(
-          mac || driver.hypr ? last : screen.dipToScreenPoint(last),
-        );
-        if (frames > 1) await delay(12);
+        last = pt;
+        if (!localOnly) showAiCursor(bounds, last, { label: "Opensky" });
+        if (useWinBg)
+          driver.bgMove?.(
+            mac || driver.hypr ? last : screen.dipToScreenPoint(last),
+          );
+        else
+          await driver.move(
+            mac || driver.hypr ? last : screen.dipToScreenPoint(last),
+          );
+        if (frames > 1) await delay(config.slow ? 11 : 6);
       }
       if (frames === 1 && !a.includes("click")) await delay(25);
-      if (a.includes("click")) await delay(22);
+      if (a.includes("click")) await delay(16);
       if (
-        a.includes("click") ||
-        (a === "scroll" && process.platform === "win32")
+        !useWinBg &&
+        (a.includes("click") ||
+          (a === "scroll" && process.platform === "win32"))
       )
         observed = await check();
     }
-    if (pointerInput) {
+    if (pointerInput && !useWinBg) {
       const moved = !localOnly
         ? visibility.dodge(last, primary().workArea)
         : visibility.park(last);
@@ -1034,11 +1110,22 @@ async function act(steps, localOnly = false) {
           ttl: 950,
         });
       }
-      await driver.click(
-        last,
-        a === "right_click" ? "right" : "left",
-        a === "double_click" ? 2 : 1,
-      );
+      if (!localOnly)
+        showAiCursor(bounds, last, { clicking: true, label: "Opensky" });
+      if (useWinBg) {
+        const phys = screen.dipToScreenPoint(last);
+        driver.bgClick(
+          phys,
+          a === "right_click" ? "right" : "left",
+          a === "double_click" ? 2 : 1,
+        );
+      } else {
+        await driver.click(
+          last,
+          a === "right_click" ? "right" : "left",
+          a === "double_click" ? 2 : 1,
+        );
+      }
     }
     if (a === "scroll") {
       // Scroll directly where the pointer already is (sidebars, lists, editors,

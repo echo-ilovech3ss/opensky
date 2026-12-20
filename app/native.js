@@ -163,6 +163,31 @@ function windows() {
   const active = lib.func("void *GetForegroundWindow()");
   const focus = lib.func("int SetForegroundWindow(void *)");
   const held = lib.func("int16_t GetAsyncKeyState(int)");
+  const pointStruct = ffi.struct("WinPt", { x: "long", y: "long" });
+  const getCursor = lib.func("int GetCursorPos(_Out_ WinPt *p)");
+  const windowFromPt = lib.func("void *WindowFromPoint(WinPt p)");
+  const childFromPt = lib.func(
+    "void *ChildWindowFromPointEx(void *, WinPt p, uint32_t)",
+  );
+  const screenToClient = lib.func(
+    "int ScreenToClient(void *, _Inout_ WinPt *p)",
+  );
+  const postMsg = lib.func(
+    "int PostMessageW(void *, uint32_t, uintptr_t, intptr_t)",
+  );
+  const makeLParam = (x, y) => ((y & 0xffff) << 16) | (x & 0xffff);
+  function bgTarget(p) {
+    let hwnd = windowFromPt({ x: Math.round(p.x), y: Math.round(p.y) });
+    if (!hwnd) return null;
+    const clientPt = { x: Math.round(p.x), y: Math.round(p.y) };
+    if (!screenToClient(hwnd, clientPt)) return null;
+    const child = childFromPt(hwnd, clientPt, 0x0001 | 0x0002 | 0x0004);
+    if (child && child !== hwnd) {
+      const cpt = { x: Math.round(p.x), y: Math.round(p.y) };
+      if (screenToClient(child, cpt)) return { hwnd: child, pt: cpt };
+    }
+    return { hwnd, pt: clientPt };
+  }
   function key(code, down, unicode = false) {
     const b = Buffer.alloc(40);
     b.writeUInt32LE(1);
@@ -174,6 +199,49 @@ function windows() {
     active,
     focus,
     typing: () => windowsTyping(held),
+    getCursorPos() {
+      const p = { x: 0, y: 0 };
+      return getCursor(p) ? p : null;
+    },
+    bgMove(p) {
+      const t = bgTarget(p);
+      if (!t) return false;
+      return !!postMsg(t.hwnd, 0x0200, 0, makeLParam(t.pt.x, t.pt.y));
+    },
+    bgMouseDown(p, button = "left") {
+      const t = bgTarget(p);
+      if (!t) return false;
+      const msg = button === "right" ? 0x0204 : 0x0201;
+      const wparam = button === "right" ? 0x0002 : 0x0001;
+      return !!postMsg(t.hwnd, msg, wparam, makeLParam(t.pt.x, t.pt.y));
+    },
+    bgMouseDrag(p, button = "left") {
+      const t = bgTarget(p);
+      if (!t) return false;
+      const wparam = button === "right" ? 0x0002 : 0x0001;
+      return !!postMsg(t.hwnd, 0x0200, wparam, makeLParam(t.pt.x, t.pt.y));
+    },
+    bgMouseUp(p, button = "left") {
+      const t = bgTarget(p);
+      if (!t) return false;
+      const msg = button === "right" ? 0x0205 : 0x0202;
+      return !!postMsg(t.hwnd, msg, 0, makeLParam(t.pt.x, t.pt.y));
+    },
+    bgClick(p, button = "left", count = 1) {
+      const t = bgTarget(p);
+      if (!t) return false;
+      const lp = makeLParam(t.pt.x, t.pt.y);
+      const down = button === "right" ? 0x0204 : 0x0201;
+      const up = button === "right" ? 0x0205 : 0x0202;
+      const dbl = button === "right" ? 0x0206 : 0x0203;
+      const wp = button === "right" ? 0x0002 : 0x0001;
+      postMsg(t.hwnd, 0x0200, 0, lp);
+      for (let i = 0; i < count; i++) {
+        postMsg(t.hwnd, i === 1 ? dbl : down, wp, lp);
+        postMsg(t.hwnd, up, 0, lp);
+      }
+      return true;
+    },
     move: (p) => {
       if (!move(p.x, p.y)) throw Error("Windows could not move the pointer.");
     },
