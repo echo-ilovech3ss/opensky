@@ -16,7 +16,7 @@ from pathlib import Path
 W, H = 1280, 720
 SITE_PY = "/mnt/c/Users/Way4U/Coding-projects/opensky/scripts/real-vm-site.py"
 REC_MP4 = "/var/tmp/opensky_real_vm_raw.mp4"
-OUT_MP4 = "/mnt/c/Users/Way4U/.t3/userdata/providers/antigravity/ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32/antigravity-acp/brain/656b8fdc-552c-4ad4-a450-3c8d57c93e64/opensky_real_wsl2_vm.mp4"
+OUT_MP4 = "/mnt/c/Users/Way4U/.t3/userdata/providers/antigravity/ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32/antigravity-acp/brain/656b8fdc-552c-4ad4-a450-3c8d57c93e64/opensky_real_wsl2_vm_fast.mp4"
 SNAP_JPG = "/tmp/opensky_vm_snap.jpg"
 WORK_DIR = "/tmp/vmwork"
 ZEN_PROF = "/tmp/zen-demo-profile"
@@ -82,24 +82,24 @@ def boot_vm():
     zen_wid = zr.stdout.strip().splitlines()[0] if zr.stdout.strip() else ""
     if zen_wid:
         run(["wmctrl", "-i", "-r", zen_wid, "-b", "remove,maximized_vert,maximized_horz"])
-        run(["wmctrl", "-i", "-r", zen_wid, "-e", "0,0,0,780,720"])
-        run(["xdotool", "windowmove", zen_wid, "0", "0", "windowsize", zen_wid, "780", "720"])
+        run(["wmctrl", "-i", "-r", zen_wid, "-e", "0,0,0,760,720"])
+        run(["xdotool", "windowmove", zen_wid, "0", "0", "windowsize", zen_wid, "760", "720"])
     xr = run(["xdotool", "search", "--onlyvisible", "--name", "vmwork"])
     xt_wid = xr.stdout.strip().splitlines()[0] if xr.stdout.strip() else ""
     if xt_wid:
         run(["wmctrl", "-i", "-r", xt_wid, "-b", "remove,maximized_vert,maximized_horz"])
-        run(["wmctrl", "-i", "-r", xt_wid, "-e", "0,784,0,496,720"])
-        run(["xdotool", "windowmove", xt_wid, "784", "0", "windowsize", xt_wid, "496", "720"])
+        run(["wmctrl", "-i", "-r", xt_wid, "-e", "0,764,0,516,720"])
+        run(["xdotool", "windowmove", xt_wid, "764", "0", "windowsize", xt_wid, "516", "720"])
         run(["xdotool", "windowraise", xt_wid])
-    time.sleep(0.8)
+    time.sleep(0.4)
 
     FF_PROC = subprocess.Popen(
         ["ffmpeg", "-nostdin", "-y", "-draw_mouse", "1", "-f", "x11grab",
-         "-video_size", f"{W}x{H}", "-framerate", "12", "-i", ":99",
+         "-video_size", f"{W}x{H}", "-framerate", "15", "-i", ":99",
          "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-crf", "24", REC_MP4],
         env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
-    time.sleep(1.0)
+    time.sleep(0.5)
     print(f"VM_READY ZEN={zen_wid} XTERM={xt_wid} FF_ALIVE={FF_PROC.poll() is None}", flush=True)
 
 def ease(t):
@@ -142,40 +142,43 @@ class Api(BaseHTTPRequestHandler):
         cmd = req.get("cmd")
         try:
             if cmd == "frame":
-                r = run(["scrot", "-z", "-o", SNAP_JPG, "-q", "82"])
+                r = run(["scrot", "-z", "-o", SNAP_JPG, "-q", "72"])
                 if r.returncode != 0 or not os.path.exists(SNAP_JPG):
-                    run(["ffmpeg", "-nostdin", "-y", "-f", "x11grab", "-video_size", f"{W}x{H}", "-i", ":99", "-frames:v", "1", "-q:v", "4", SNAP_JPG])
+                    run(["ffmpeg", "-nostdin", "-y", "-f", "x11grab", "-video_size", f"{W}x{H}", "-i", ":99", "-frames:v", "1", "-q:v", "5", SNAP_JPG])
                 b64 = base64.b64encode(Path(SNAP_JPG).read_bytes()).decode()
                 self._send({"ok": True, "frame": "data:image/jpeg;base64," + b64})
             elif cmd in ("move", "click", "double_click"):
                 tx = int(round(req["x"] * W / 1000))
                 ty = int(round(req["y"] * H / 1000))
                 sx, sy = CUR[0], CUR[1]
-                for i in range(1, 10):
-                    k = ease(i / 9.0)
-                    run(["xdotool", "mousemove", str(int(sx + (tx - sx)*k)), str(int(sy + (ty - sy)*k))])
-                    time.sleep(0.025)
-                CUR[0], CUR[1] = tx, ty
+                # Single chained xdotool invocation (~10x faster than 9 subprocess spawns!)
+                xdo = ["xdotool"]
+                for i in range(1, 7):
+                    k = ease(i / 6.0)
+                    xdo += ["mousemove", str(int(sx + (tx - sx)*k)), str(int(sy + (ty - sy)*k)), "sleep", "0.014"]
                 if cmd != "move":
                     btn = "3" if req.get("button") == "right" else "1"
-                    extra = ["--repeat", "2"] if cmd == "double_click" else []
-                    run(["xdotool", "click", *extra, btn])
-                time.sleep(0.25)
+                    if cmd == "double_click":
+                        xdo += ["click", "--repeat", "2", btn]
+                    else:
+                        xdo += ["click", btn]
+                run(xdo)
+                CUR[0], CUR[1] = tx, ty
+                time.sleep(0.08)
                 self._send({"ok": True, "px": tx, "py": ty})
             elif cmd == "press":
                 run(["xdotool", "key", req["key"]])
-                time.sleep(0.5)
+                time.sleep(0.1)
                 self._send({"ok": True})
             elif cmd == "type":
-                run(["xdotool", "type", "--delay", "18", "--", req["text"]])
-                time.sleep(0.25)
+                run(["xdotool", "type", "--delay", "4", "--", req["text"]])
+                time.sleep(0.08)
                 self._send({"ok": True})
             elif cmd == "terminal":
                 c = req["text"]
                 p = subprocess.run(["bash", "-lc", c], cwd=WORK_DIR, capture_output=True, text=True, timeout=15)
                 out = (p.stdout + p.stderr).strip()
                 res_txt = f"{out}\nEXIT={p.returncode}".strip()
-                # Mirror output directly into the real visible xterm PTY!
                 pts = sorted(Path("/dev/pts").glob("[0-9]*"), key=lambda x: x.stat().st_mtime, reverse=True)
                 if pts:
                     try:
@@ -183,7 +186,13 @@ class Api(BaseHTTPRequestHandler):
                             f.write(f"\n\x1b[36m$ {c.replace(chr(10), ' ; ')[:120]}\x1b[0m\n{res_txt[:600]}\n")
                     except Exception:
                         pass
-                time.sleep(0.6)
+                # Keep real xterm visible in the video on the right side!
+                xr = run(["xdotool", "search", "--onlyvisible", "--name", "vmwork"])
+                if xr.stdout.strip():
+                    wid = xr.stdout.strip().splitlines()[0]
+                    run(["wmctrl", "-i", "-r", wid, "-e", "0,764,0,516,720"])
+                    run(["xdotool", "windowraise", wid])
+                time.sleep(0.15)
                 self._send({"ok": True, "out": res_txt[:1500]})
             elif cmd == "stop":
                 info = stop_vm()

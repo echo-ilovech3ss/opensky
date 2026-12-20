@@ -176,17 +176,17 @@ async function main() {
   try {
     await runTurn(
       "Part 1: Real Zen Browser — Play 2048",
-      "Click directly inside the 2048 game board in Zen Browser on the left to focus it, then play 5 arrow-key moves (Up, Down, Left, or Right) to merge tiles and raise the score.",
-      55000,
+      "Batch quickly: click inside the 2048 board in Zen Browser on the left, then play 5 arrow-key moves (Up, Left, Down, Right, Up) in one or two tool calls to merge tiles.",
+      40000,
     );
 
     await runTurn(
       "Part 2: Click NovaQueue Docs in Zen → Write & Verify backoff.py in Real xterm",
-      "First click the blue 'NovaQueue Docs' link at the bottom of the 2048 page inside Zen Browser so the documentation opens on screen. Read the Backoff Helper Specification visually from the screen, then use the terminal tool to write /tmp/vmwork/backoff.py implementing that exact spec and run `python3 backoff.py` so it prints NOVA_VM_VERIFIED.",
-      65000,
+      "Click the blue 'NovaQueue Docs' link at the bottom of the 2048 page in Zen, then immediately write /tmp/vmwork/backoff.py implementing the exact spec and run `python3 backoff.py` to print NOVA_VM_VERIFIED.",
+      45000,
     );
 
-    await delay(2000);
+    await delay(400);
   } finally {
     const info = await rpc({ cmd: "stop" });
     console.log("VM_STOPPED:", JSON.stringify(info));
