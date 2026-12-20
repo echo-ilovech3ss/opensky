@@ -18,6 +18,7 @@ SITE_PY = "/mnt/c/Users/Way4U/Coding-projects/opensky/scripts/real-vm-site.py"
 REC_MP4 = "/var/tmp/opensky_real_vm_raw.mp4"
 import sys
 WAIT_REC = "--wait-rec" in sys.argv
+NO_TERMINAL = "--no-terminal" in sys.argv
 OUT_MP4 = "/mnt/c/Users/Way4U/.t3/userdata/providers/antigravity/ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32/antigravity-acp/brain/656b8fdc-552c-4ad4-a450-3c8d57c93e64/opensky_real_wsl2_vm_fast.mp4"
 SNAP_JPG = "/tmp/opensky_vm_snap.jpg"
 WORK_DIR = "/tmp/vmwork"
@@ -68,6 +69,29 @@ def boot_vm():
         if os.path.exists("/tmp/.X11-unix/X99"):
             break
         time.sleep(0.15)
+    # Write Openbox config so Ctrl+Alt+T genuinely opens xterm side-by-side next to Zen Browser!
+    ob_dir = Path.home() / ".config" / "openbox"
+    ob_dir.mkdir(parents=True, exist_ok=True)
+    term_sh = Path("/tmp/open_vm_term.sh")
+    term_sh.write_text(
+        f"#!/bin/bash\n"
+        f"DISPLAY=:99 xterm -title vmwork -bg '#0c1017' -fg '#dce5f2' -fa 'DejaVu Sans Mono' -fs 9 -geometry 72x44+764+0 -e bash -lc \"cd {WORK_DIR}; echo 'OpenSky REAL WSL2 VM Terminal'; echo '-----------------------------'; exec bash\" &\n"
+        f"sleep 0.45\n"
+        f"for zw in $(DISPLAY=:99 xdotool search --onlyvisible --class zen 2>/dev/null); do DISPLAY=:99 wmctrl -i -r $zw -b remove,maximized_vert,maximized_horz,fullscreen; DISPLAY=:99 wmctrl -i -r $zw -e 0,0,0,760,720; done\n"
+        f"for xw in $(DISPLAY=:99 xdotool search --onlyvisible --name vmwork 2>/dev/null); do DISPLAY=:99 wmctrl -i -r $xw -e 0,764,0,516,720; DISPLAY=:99 wmctrl -i -r $xw -b add,above; DISPLAY=:99 xdotool windowactivate --sync $xw; done\n"
+    )
+    os.chmod(term_sh, 0o755)
+    (ob_dir / "rc.xml").write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<openbox_config xmlns="http://openbox.org/3.4/rc">\n'
+        '  <keyboard>\n'
+        '    <keybind key="C-A-t"><action name="Execute"><command>/tmp/open_vm_term.sh</command></action></keybind>\n'
+        '  </keyboard>\n'
+        '  <applications>\n'
+        '    <application name="xterm"><position><x>764</x><y>0</y></position><layer>above</layer><focus>yes</focus></application>\n'
+        '  </applications>\n'
+        '</openbox_config>\n'
+    )
     PROCS.append(subprocess.Popen(["openbox"], env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
     time.sleep(0.5)
     try:
@@ -81,12 +105,13 @@ def boot_vm():
         ["/opt/zen/zen", "--no-remote", "--profile", ZEN_PROF, "http://127.0.0.1:8787/2048"],
         env=zen_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     ))
-    PROCS.append(subprocess.Popen(
-        ["xterm", "-title", "vmwork", "-bg", "#0c1017", "-fg", "#dce5f2",
-         "-fa", "DejaVu Sans Mono", "-fs", "9", "-geometry", "72x44+784+0",
-         "-e", "bash", "-lc", f"cd {WORK_DIR}; echo 'OpenSky REAL WSL2 VM Terminal'; echo '-----------------------------'; exec bash"],
-        env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    ))
+    if not NO_TERMINAL:
+        PROCS.append(subprocess.Popen(
+            ["xterm", "-title", "vmwork", "-bg", "#0c1017", "-fg", "#dce5f2",
+             "-fa", "DejaVu Sans Mono", "-fs", "9", "-geometry", "72x44+784+0",
+             "-e", "bash", "-lc", f"cd {WORK_DIR}; echo 'OpenSky REAL WSL2 VM Terminal'; echo '-----------------------------'; exec bash"],
+            env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        ))
 
     for _ in range(40):
         r = run(["xdotool", "search", "--onlyvisible", "--class", "zen"])
@@ -109,11 +134,12 @@ def boot_vm():
         run(["xdotool", "windowmove", xt_wid, "764", "0", "windowsize", xt_wid, "516", "720"])
         run(["wmctrl", "-i", "-r", xt_wid, "-b", "add,above"])
         run(["xdotool", "windowraise", xt_wid])
-    # Also enforce Zen geometry across all visible Zen windows (Zen's Little Zen popup ignores initial resize).
+    # When starting with NO terminal, keep Zen full-width so the user sees only Zen Browser.
+    zw_w = "1280" if NO_TERMINAL else "760"
     for zw in zr.stdout.strip().splitlines():
         run(["wmctrl", "-i", "-r", zw, "-b", "remove,maximized_vert,maximized_horz,fullscreen"])
-        run(["wmctrl", "-i", "-r", zw, "-e", "0,0,0,760,720"])
-        run(["xdotool", "windowmove", zw, "0", "0", "windowsize", zw, "760", "720"])
+        run(["wmctrl", "-i", "-r", zw, "-e", f"0,0,0,{zw_w},720"])
+        run(["xdotool", "windowmove", zw, "0", "0", "windowsize", zw, zw_w, "720"])
     time.sleep(0.4)
 
     if not WAIT_REC:
@@ -193,13 +219,24 @@ class Api(BaseHTTPRequestHandler):
                 ok = start_recording()
                 self._send({"ok": ok, "ts": time.time()})
             elif cmd == "check_verified":
-                p = Path(WORK_DIR) / "backoff.py"
+                fname = req.get("file", "backoff.py")
+                marker = req.get("marker", "NOVA_VM_VERIFIED")
+                p = Path(WORK_DIR) / fname
                 ok = False
                 if p.exists():
                     r = subprocess.run(["python3", str(p)], cwd=WORK_DIR, capture_output=True, text=True, timeout=5)
-                    ok = r.returncode == 0 and "NOVA_VM_VERIFIED" in (r.stdout + r.stderr)
+                    ok = r.returncode == 0 and marker in (r.stdout + r.stderr)
                 self._send({"ok": True, "verified": ok, "exists": p.exists()})
+            elif cmd == "active_window":
+                r = run(["xdotool", "getactivewindow", "getwindowname"])
+                self._send({"ok": True, "title": r.stdout.strip()})
             elif cmd == "type":
+                expect = str(req.get("expectFocus", "")).lower()
+                if expect:
+                    aw = run(["xdotool", "getactivewindow", "getwindowname"]).stdout.strip()
+                    if expect not in aw.lower():
+                        self._send({"ok": False, "blocked": True, "active": aw, "err": f"Blocked typing: expected window '{expect}', focused '{aw}'"})
+                        return
                 delay_ms = str(int(req.get("delayMs", 8)))
                 txt = str(req["text"]).replace("\r\n", "\n")
                 lines = txt.split("\n")
