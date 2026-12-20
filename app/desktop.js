@@ -398,6 +398,61 @@ function formatHitNote(step, hitResult) {
   return `${step.action}${at} hit ${app}${elDesc}`;
 }
 
+const NON_EDITABLE_ROLES = new Set([
+  "button",
+  "link",
+  "tab",
+  "menuitem",
+  "checkbox",
+  "radio",
+  "listitem",
+  "treeitem",
+  "toolbar",
+  "scrollbar",
+]);
+const TERMINAL_APP_RE =
+  /^(?:xterm|wt|windowsterminal|cmd|powershell|pwsh|wezterm|alacritty|kitty|iterm2?|terminal|konsole|gnometerminal|bash|zsh)$/;
+
+function normAppName(name) {
+  return String(name || "")
+    .toLowerCase()
+    .replace(/\.exe$/i, "")
+    .replace(/[^a-z0-9]+/g, "");
+}
+
+function appsMatch(a, b) {
+  const na = normAppName(a);
+  const nb = normAppName(b);
+  if (!na || !nb) return true;
+  return na === nb || na.includes(nb) || nb.includes(na);
+}
+
+// Runtime safety guard: blocks typing (and any trailing Enter) when a click
+// missed into a non-editable control, Opensky itself, or a different app than
+// the one that currently holds keyboard focus.
+function checkTypeSafety(lastClickHit, activeApp = "") {
+  const clickApp = lastClickHit?.app || "";
+  const fgApp =
+    typeof activeApp === "string"
+      ? activeApp
+      : activeApp?.app || activeApp?.name || "";
+  if (normAppName(clickApp) === "opensky" || normAppName(fgApp) === "opensky") {
+    return "Blocked typing: target or focused window is Opensky itself.";
+  }
+  if (clickApp && fgApp && !appsMatch(clickApp, fgApp)) {
+    return `Blocked typing: clicked [${clickApp}] but focused window is [${fgApp}]. Re-focus the intended window before typing.`;
+  }
+  const role = String(lastClickHit?.hit?.r || "").toLowerCase();
+  const isTerminal =
+    TERMINAL_APP_RE.test(normAppName(clickApp)) ||
+    TERMINAL_APP_RE.test(normAppName(fgApp));
+  if (role && NON_EDITABLE_ROLES.has(role) && !isTerminal) {
+    const label = lastClickHit?.hit?.t ? ` "${lastClickHit.hit.t}"` : "";
+    return `Blocked typing: last click hit non-editable ${role}${label} in [${clickApp || fgApp || "unknown"}]. Click an input, editor, or terminal first.`;
+  }
+  return null;
+}
+
 function formatStateDiff(beforeTree, afterTree) {
   if (!beforeTree || !afterTree) return "";
   const notes = [];
@@ -733,6 +788,7 @@ module.exports = {
   readUiTree,
   hitTestUi,
   formatHitNote,
+  checkTypeSafety,
   formatStateDiff,
   resolveTarget,
   resolveTargetByText,

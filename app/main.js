@@ -39,6 +39,7 @@ const {
   readUiTree,
   hitTestUi,
   formatHitNote,
+  checkTypeSafety,
   formatStateDiff,
   resolveTarget,
   resolveTargetByText,
@@ -731,6 +732,8 @@ async function act(steps, localOnly = false) {
   let last = await cursor(),
     result = "";
   const notes = [];
+  let lastClickHit = null;
+  let typeBlocked = false;
   if (!localOnly) {
     pendingZoomImage = null;
     beforeActionTree = lastUiTree;
@@ -1058,10 +1061,12 @@ async function act(steps, localOnly = false) {
     }
     if (a.includes("click")) {
       let hit = null;
+      typeBlocked = false;
       if (!localOnly && (mac || process.platform === "win32")) {
         hit = mac
           ? await hitTestUi(bounds, last)
           : await hitTestWinUi(bounds, last);
+        lastClickHit = hit;
         const note = formatHitNote(s, hit);
         if (note) notes.push(note);
         if (
@@ -1126,6 +1131,7 @@ async function act(steps, localOnly = false) {
           a === "double_click" ? 2 : 1,
         );
       }
+      await delay(45);
     }
     if (a === "scroll") {
       // Scroll directly where the pointer already is (sidebars, lists, editors,
@@ -1133,6 +1139,17 @@ async function act(steps, localOnly = false) {
       await driver.scroll(s.dy);
     }
     if (a === "press") {
+      if (
+        typeBlocked &&
+        /^(?:enter|return)$/i.test(String(s.text || "").trim())
+      ) {
+        notes.push(
+          "Skipped Enter because the preceding type action was blocked by the focus guard.",
+        );
+        typeBlocked = false;
+        continue;
+      }
+      typeBlocked = false;
       const times = s.repeat || 1;
       // Otherwise our global stop shortcut intercepts Escape before it
       // reaches the active app (e.g. leaving a text box in Excalidraw).
@@ -1159,6 +1176,22 @@ async function act(steps, localOnly = false) {
       }
     }
     if (a === "type") {
+      if (!localOnly && (mac || process.platform === "win32") && lastClickHit) {
+        const activeApp =
+          typeof driver.active?.() === "string" ? driver.active() : "";
+        const blocked = checkTypeSafety(lastClickHit, activeApp);
+        if (blocked) {
+          logEvent("type-blocked", {
+            reason: blocked,
+            app: lastClickHit.app,
+            role: lastClickHit.hit?.r,
+          });
+          notes.push(blocked);
+          typeBlocked = true;
+          continue;
+        }
+      }
+      typeBlocked = false;
       for (const chunk of linux ? [s.text] : s.text.match(/.{1,60}/gsu)) {
         await check();
         await driver.type(chunk);

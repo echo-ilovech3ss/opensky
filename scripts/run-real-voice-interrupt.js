@@ -124,13 +124,15 @@ async function main() {
   }
   if (!up) throw new Error("WSL2 X11 agent API not up on :9199");
 
-  const startEpoch = Date.now();
+  let startEpoch = Date.now();
   const audioEvents = []; // { offsetMs, wavPath }
   let activeTurnPcm = [];
   let activeTurnStartOffset = null;
   let tInterruptStart = null;
   let tInterruptEnd = null;
   let tFirstPostInterruptAction = null;
+  let tTerminalClick = null;
+  let tTerminalTypeStart = null;
   let tTerminalDone = null;
   let interrupted = false;
   let phase = "game"; // game -> interrupt -> done
@@ -140,7 +142,7 @@ async function main() {
   let resolveFinish;
   const finishPromise = new Promise((r) => (resolveFinish = r));
 
-  // Pre-synthesize real spoken user interrupt WAVs
+  // Pre-synthesize real spoken user interrupt WAVs BEFORE starting the video clock!
   const startWav = path.join(tmpDir, "user_start.wav");
   const startPcm = synthWav(
     "Play 2048 as fast as you can. Focus the board and keep making arrow key moves!",
@@ -149,7 +151,7 @@ async function main() {
   );
   const intWav = path.join(tmpDir, "user_interrupt.wav");
   const intPcm = synthWav(
-    "Stop playing 2048. Open the NovaQueue Docs link, read the backoff spec, and run it in the terminal.",
+    "Stop playing 2048. Open NovaQueue Docs, read the backoff spec, then click the terminal, type the command to run backoff dot py, and hit Enter.",
     intWav,
     2,
   );
@@ -173,7 +175,7 @@ async function main() {
     model,
     fullAccess: true,
     preferences:
-      "You are controlling a REAL Ubuntu Linux X11 desktop VM (1280x720). Left side: real Zen Browser running http://127.0.0.1:8787 (2048 board + blue 'NovaQueue Docs' link at bottom around x=520,y=870). Right side: real xterm bash terminal in /tmp/vmwork. Speak briefly and naturally when replying. When told to stop 2048, stop immediately and execute the new command!",
+      "You are controlling a REAL Ubuntu Linux X11 desktop VM (1280x720). Left side (x=0..594): real Zen Browser running http://127.0.0.1:8787 (2048 board + blue 'NovaQueue Docs' link near x=520,y=870). Right side (x=597..1000): real xterm bash terminal in /tmp/vmwork. IMPORTANT RULES: (1) When asked to play 2048 as fast as you can, focus the board and KEEP playing continuously in rapid batches of 6-8 arrow key moves (Up/Down/Left/Right) WITHOUT ending your turn until the user interrupts you! (2) When told to stop 2048 and run the NovaQueue backoff spec, NEVER call the hidden 'terminal' tool — ALWAYS visually click inside the xterm window on the right (around x=780, y=320), use 'type' to type a single-line python3 command that writes backoff.py and runs it, and press 'Enter'! Speak briefly and naturally when replying.",
     context: async () =>
       "[Desktop Context]\nActive VM: Ubuntu WSL2 X11 (:99 1280x720, openbox)\nLeft: real Zen Browser (/opt/zen/zen)\nRight: real xterm (/tmp/vmwork)",
     getHistory: () => "",
@@ -217,7 +219,7 @@ async function main() {
       for (const s of steps) {
         const elapsed = ((Date.now() - startEpoch) / 1000).toFixed(2);
         if (
-          interrupted &&
+          tInterruptEnd &&
           !tFirstPostInterruptAction &&
           ["click", "terminal", "press"].includes(s.action)
         ) {
@@ -243,6 +245,9 @@ async function main() {
             y: s.y,
             button: s.button,
           });
+          if (interrupted && !tTerminalClick && s.x >= 600) {
+            tTerminalClick = Date.now();
+          }
           console.log(
             `  [@${elapsed}s ${s.action}] (${s.x},${s.y}) -> px(${r.px},${r.py})`,
           );
@@ -258,23 +263,41 @@ async function main() {
           await rpc({ cmd: "press", key: k });
           if (/up|down|left|right/i.test(k)) moveCount++;
           console.log(`  [@${elapsed}s key] ${k} (moves=${moveCount})`);
+          if (k === "Return" && phase === "interrupt") {
+            await delay(600);
+            const v = await rpc({ cmd: "check_verified" });
+            if (v.verified) {
+              tTerminalDone = Date.now();
+              console.log(
+                `  [@${((tTerminalDone - startEpoch) / 1000).toFixed(2)}s verified] backoff.py passed -> NOVA_VM_VERIFIED`,
+              );
+            }
+          }
           notes.push(`pressed ${k}`);
         } else if (s.action === "type") {
-          await rpc({ cmd: "type", text: s.text });
-          console.log(`  [@${elapsed}s type] ${s.text.slice(0, 50)}`);
-          notes.push(`typed "${s.text.slice(0, 40)}"`);
-        } else if (s.action === "terminal") {
-          console.log(`  [@${elapsed}s terminal] $ ${s.text.slice(0, 120)}`);
-          const r = await rpc({ cmd: "terminal", text: s.text });
-          console.log(
-            `  [@${elapsed}s out] ${String(r.out || r.err || "")
-              .replace(/\n+/g, " | ")
-              .slice(0, 180)}`,
-          );
-          if (/NOVA_VM_VERIFIED/.test(r.out || "")) {
-            tTerminalDone = Date.now();
+          if (interrupted && !tTerminalTypeStart) {
+            tTerminalTypeStart = Date.now();
           }
-          notes.push(r.out || r.err || "done");
+          await rpc({ cmd: "type", text: s.text, delayMs: 8 });
+          console.log(`  [@${elapsed}s type] ${s.text.slice(0, 120)}`);
+          if (phase === "interrupt" && /[\r\n]$/.test(s.text)) {
+            await delay(600);
+            const v = await rpc({ cmd: "check_verified" });
+            if (v.verified) {
+              tTerminalDone = Date.now();
+              console.log(
+                `  [@${((tTerminalDone - startEpoch) / 1000).toFixed(2)}s verified] backoff.py passed -> NOVA_VM_VERIFIED`,
+              );
+            }
+          }
+          notes.push(`typed ${s.text.length} chars into xterm`);
+        } else if (s.action === "terminal") {
+          console.log(
+            `  [@${elapsed}s terminal-blocked] redirecting to GUI click+type`,
+          );
+          notes.push(
+            "Do NOT use the background terminal tool! Click inside the visible xterm window on the right (x=780, y=320), use 'type' to type a single-line command creating & running backoff.py, and press Enter.",
+          );
         } else if (s.action === "say") {
           console.log(`  [@${elapsed}s say] ${s.text}`);
           notes.push(`Shown: ${s.text}`);
@@ -293,24 +316,34 @@ async function main() {
     const chunk = 640;
     for (let i = 0; i + chunk <= pcm.length; i += chunk) {
       client.audio(pcm.subarray(i, i + chunk));
-      await delay(14);
+      await delay(18);
     }
     const sil = Buffer.alloc(chunk);
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 30; i++) {
       client.audio(sil);
-      await delay(12);
+      await delay(16);
     }
   }
 
   try {
     await client.voiceReady();
+    // Start ffmpeg recording RIGHT HERE so audio and video share t=0!
+    await rpc({ cmd: "start_rec" });
+    startEpoch = Date.now();
+    await delay(300);
     // 1. User speaks: start playing 2048 fast!
     console.log(">>> USER SPEAKS: Play 2048 as fast as you can!");
     await streamVoice(startPcm, startWav, "user-start");
 
-    // Let Gemini play 2048 for ~4.5s (or until at least 3 moves!)
-    for (let i = 0; i < 60 && moveCount < 3; i++) await delay(150);
-    await delay(400);
+    // Let Gemini visibly play 2048 fast for a real stretch (>= 16 moves OR >= 10s after voice ends, up to 18s)
+    const playStart = Date.now();
+    while (true) {
+      const playElapsed = Date.now() - playStart;
+      if (moveCount >= 18 && playElapsed >= 7000) break;
+      if (playElapsed >= 16000) break;
+      await delay(200);
+    }
+    await delay(250);
 
     // 2. USER INTERRUPTS MID-GAME WITH VOICE!
     phase = "interrupt";
@@ -325,12 +358,17 @@ async function main() {
       `>>> USER VOICE ENDED @ ${((tInterruptEnd - startEpoch) / 1000).toFixed(2)}s`,
     );
 
-    // Wait for Gemini to open docs, run backoff.py in terminal, and finish speaking!
+    // Wait for Gemini to click docs, click xterm, type command, press Enter, verify, and speak!
     await Promise.race([
       finishPromise,
-      delay(45000).then(() => ({ ok: false, err: "timed out" })),
+      delay(65000).then(() => ({ ok: false, err: "timed out" })),
     ]);
-    await delay(1500);
+    // Also verify after multi-line type + Return if Gemini omitted explicit Enter
+    if (phase === "interrupt" && tTerminalTypeStart && !tTerminalDone) {
+      const v = await rpc({ cmd: "check_verified" });
+      if (v.verified) tTerminalDone = Date.now();
+    }
+    await delay(1200);
     flushGeminiAudio();
   } finally {
     client.close();
@@ -345,6 +383,14 @@ async function main() {
   if (tFirstPostInterruptAction && tInterruptEnd)
     console.log(
       `Voice-end -> first action latency: ${((tFirstPostInterruptAction - tInterruptEnd) / 1000).toFixed(2)}s`,
+    );
+  if (tTerminalClick && tInterruptEnd)
+    console.log(
+      `Voice-end -> xterm click: ${((tTerminalClick - tInterruptEnd) / 1000).toFixed(2)}s`,
+    );
+  if (tTerminalTypeStart && tInterruptEnd)
+    console.log(
+      `Voice-end -> xterm typing started: ${((tTerminalTypeStart - tInterruptEnd) / 1000).toFixed(2)}s`,
     );
   if (tTerminalDone && tInterruptEnd)
     console.log(

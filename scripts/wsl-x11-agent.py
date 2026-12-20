@@ -16,6 +16,8 @@ from pathlib import Path
 W, H = 1280, 720
 SITE_PY = "/mnt/c/Users/Way4U/Coding-projects/opensky/scripts/real-vm-site.py"
 REC_MP4 = "/var/tmp/opensky_real_vm_raw.mp4"
+import sys
+WAIT_REC = "--wait-rec" in sys.argv
 OUT_MP4 = "/mnt/c/Users/Way4U/.t3/userdata/providers/antigravity/ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32/antigravity-acp/brain/656b8fdc-552c-4ad4-a450-3c8d57c93e64/opensky_real_wsl2_vm_fast.mp4"
 SNAP_JPG = "/tmp/opensky_vm_snap.jpg"
 WORK_DIR = "/tmp/vmwork"
@@ -29,6 +31,21 @@ CUR = [400, 360]
 
 def run(cmd, timeout=12):
     return subprocess.run(cmd, env=ENV, capture_output=True, text=True, timeout=timeout)
+
+def start_recording():
+    global FF_PROC
+    if FF_PROC and FF_PROC.poll() is None:
+        return True
+    if os.path.exists(REC_MP4):
+        os.unlink(REC_MP4)
+    FF_PROC = subprocess.Popen(
+        ["ffmpeg", "-nostdin", "-y", "-draw_mouse", "1", "-f", "x11grab",
+         "-video_size", f"{W}x{H}", "-framerate", "15", "-i", ":99",
+         "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-crf", "24", REC_MP4],
+        env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    time.sleep(0.35)
+    return FF_PROC.poll() is None
 
 def boot_vm():
     global FF_PROC
@@ -90,17 +107,19 @@ def boot_vm():
         run(["wmctrl", "-i", "-r", xt_wid, "-b", "remove,maximized_vert,maximized_horz"])
         run(["wmctrl", "-i", "-r", xt_wid, "-e", "0,764,0,516,720"])
         run(["xdotool", "windowmove", xt_wid, "764", "0", "windowsize", xt_wid, "516", "720"])
+        run(["wmctrl", "-i", "-r", xt_wid, "-b", "add,above"])
         run(["xdotool", "windowraise", xt_wid])
+    # Also enforce Zen geometry across all visible Zen windows (Zen's Little Zen popup ignores initial resize).
+    for zw in zr.stdout.strip().splitlines():
+        run(["wmctrl", "-i", "-r", zw, "-b", "remove,maximized_vert,maximized_horz,fullscreen"])
+        run(["wmctrl", "-i", "-r", zw, "-e", "0,0,0,760,720"])
+        run(["xdotool", "windowmove", zw, "0", "0", "windowsize", zw, "760", "720"])
     time.sleep(0.4)
 
-    FF_PROC = subprocess.Popen(
-        ["ffmpeg", "-nostdin", "-y", "-draw_mouse", "1", "-f", "x11grab",
-         "-video_size", f"{W}x{H}", "-framerate", "15", "-i", ":99",
-         "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-crf", "24", REC_MP4],
-        env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
-    time.sleep(0.5)
-    print(f"VM_READY ZEN={zen_wid} XTERM={xt_wid} FF_ALIVE={FF_PROC.poll() is None}", flush=True)
+    if not WAIT_REC:
+        start_recording()
+    ff_alive = FF_PROC is not None and FF_PROC.poll() is None
+    print(f"VM_READY ZEN={zen_wid} XTERM={xt_wid} FF_ALIVE={ff_alive} WAIT_REC={WAIT_REC}", flush=True)
 
 def ease(t):
     return 4*t*t*t if t < 0.5 else 1 - pow(-2*t + 2, 3) / 2
@@ -170,8 +189,26 @@ class Api(BaseHTTPRequestHandler):
                 run(["xdotool", "key", req["key"]])
                 time.sleep(0.1)
                 self._send({"ok": True})
+            elif cmd == "start_rec":
+                ok = start_recording()
+                self._send({"ok": ok, "ts": time.time()})
+            elif cmd == "check_verified":
+                p = Path(WORK_DIR) / "backoff.py"
+                ok = False
+                if p.exists():
+                    r = subprocess.run(["python3", str(p)], cwd=WORK_DIR, capture_output=True, text=True, timeout=5)
+                    ok = r.returncode == 0 and "NOVA_VM_VERIFIED" in (r.stdout + r.stderr)
+                self._send({"ok": True, "verified": ok, "exists": p.exists()})
             elif cmd == "type":
-                run(["xdotool", "type", "--delay", "4", "--", req["text"]])
+                delay_ms = str(int(req.get("delayMs", 8)))
+                txt = str(req["text"]).replace("\r\n", "\n")
+                lines = txt.split("\n")
+                for i, line in enumerate(lines):
+                    if line:
+                        run(["xdotool", "type", "--clearmodifiers", "--delay", delay_ms, "--", line], timeout=35)
+                    if i < len(lines) - 1:
+                        run(["xdotool", "key", "--clearmodifiers", "Return"], timeout=10)
+                        time.sleep(0.05)
                 time.sleep(0.08)
                 self._send({"ok": True})
             elif cmd == "terminal":
