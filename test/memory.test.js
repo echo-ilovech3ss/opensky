@@ -53,8 +53,10 @@ test("MemoryStore persists facts & tasks across restarts with mode 0600 and boun
   assert.equal(store.facts.length, 1);
 
   store.recordTask("Open YouTube", "Opened YouTube in Zen", "Zen");
-  const mode = fs.statSync(filePath).mode & 0o777;
-  assert.equal(mode, 0o600);
+  if (process.platform !== "win32") {
+    const mode = fs.statSync(filePath).mode & 0o777;
+    assert.equal(mode, 0o600);
+  }
 
   // Reload from disk (simulating restart)
   const reloaded = new MemoryStore(filePath);

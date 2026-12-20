@@ -458,6 +458,8 @@ function summarizeStep(s) {
       return `widget(${s.id || s.title || "card"})`;
     case "draw":
       return `draw(${s.id || "scene"}, ${s.shapes?.length || 0} shapes)`;
+    case "terminal":
+      return `terminal(${JSON.stringify(String(s.text ?? "").slice(0, 48))})`;
     default:
       return s.action;
   }

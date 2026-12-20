@@ -93,6 +93,7 @@ class Gemini {
       this.model,
       this.preferences,
       !!this.focusPlan,
+      !!this.fullAccess,
     );
     this.rate = this.wire.rate;
     this.seen = new Set();
@@ -315,10 +316,7 @@ class Gemini {
         );
         nextTurn.timeoutRetries = staleTurn?.timeoutRetries || 0;
         const ctx = await this.readContext();
-        const data = await this.screen?.update(
-          nextTurn.controller.signal,
-          true,
-        );
+        const data = await this.screen?.update(true);
         if (this.closed || this.turn !== nextTurn) return;
         const nudge = [
           "The previous connection stalled and was automatically reconnected. Continue the task right where you left off, or reply briefly if done.",
@@ -471,9 +469,15 @@ class Gemini {
     const step = local(text, this.language);
     turn.builtin =
       step?.action === "scroll" || /^press space$/i.test(text) ? step : null;
-    turn.target = /^(?:point (?:at|to)|highlight) (?:the )?(.{1,120})$/i.exec(
-      text,
-    )?.[1];
+    turn.target =
+      /^(?:point (?:at|to)|highlight) (?:the )?([^,]{1,120})$/i.exec(text)?.[1];
+    if (
+      turn.target &&
+      /\b(?:before|then|after|and click|and press|and type|and check)\b/i.test(
+        turn.target,
+      )
+    )
+      turn.target = undefined;
     if (turn.target && this.screen?.previous) {
       turn.reading = this.findLabel(
         this.screen.previous,

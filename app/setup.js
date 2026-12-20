@@ -648,6 +648,7 @@ async function openSettings(saved, reconnect = false) {
   loadLanguages();
   $("preferences").value = prefs.preferences;
   $("focusCode").checked = !!prefs.focusCode;
+  $("fullAccess").checked = !!prefs.fullAccess;
   $("slow").checked = prefs.slow;
   $("autoListen").checked = prefs.autoListen;
   tabs("Connection");
@@ -716,6 +717,7 @@ async function save(listen) {
       remove,
       preferences: $("preferences").value,
       focusCode: $("focusCode").checked,
+      fullAccess: $("fullAccess").checked,
       slow: $("slow").checked,
       autoListen: canSpeak() && $("autoListen").checked && (!first || start),
     });
@@ -781,6 +783,19 @@ $("automaticUpdates").onchange = async () => {
     prefs.automaticUpdates = toggle.checked;
   } catch (e) {
     toggle.checked = prefs.automaticUpdates;
+    warning(message(e));
+  } finally {
+    toggle.disabled = false;
+  }
+};
+$("fullAccess").onchange = async () => {
+  const toggle = $("fullAccess");
+  toggle.disabled = true;
+  try {
+    await sky.invoke("fullAccess", toggle.checked);
+    prefs.fullAccess = toggle.checked;
+  } catch (e) {
+    toggle.checked = prefs.fullAccess;
     warning(message(e));
   } finally {
     toggle.disabled = false;

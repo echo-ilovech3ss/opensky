@@ -110,6 +110,7 @@ const actions = [
   "clear",
   "copy_region",
   "record",
+  "terminal",
   "wait",
 ];
 const windowPresets = [
@@ -246,6 +247,17 @@ const tool = {
             seconds: {
               type: "number",
               description: "Recording length, 1–15 seconds",
+            },
+            cwd: {
+              type: "string",
+              description:
+                "Optional working directory for terminal action (requires Full Access Override).",
+            },
+            timeoutMs: {
+              type: "integer",
+              minimum: 1000,
+              maximum: 60000,
+              description: "Optional timeout in ms for terminal action.",
             },
             repeat: {
               type: "integer",
@@ -523,6 +535,13 @@ function validate(steps) {
     const a = s.action;
     if (a === "open" && !s.text && typeof s.app === "string" && s.app)
       s.text = s.app;
+    if (
+      a === "terminal" &&
+      !s.text &&
+      typeof s.command === "string" &&
+      s.command
+    )
+      s.text = s.command;
     if (a === "press" && !s.text && typeof s.key === "string" && s.key)
       s.text = s.key;
     if (a === "label" && !s.text && typeof s.title === "string" && s.title)
@@ -574,8 +593,22 @@ function validate(steps) {
       s.text = chord;
     }
     if (
-      ["open", "type", "press"].includes(a) &&
+      ["open", "type", "press", "terminal"].includes(a) &&
       (typeof s.text !== "string" || !s.text || s.text.length > 5000)
+    )
+      throw Error("Invalid text");
+    if (
+      a === "terminal" &&
+      s.timeoutMs != null &&
+      (!Number.isInteger(s.timeoutMs) ||
+        s.timeoutMs < 1000 ||
+        s.timeoutMs > 60000)
+    )
+      throw Error("Invalid duration");
+    if (
+      a === "terminal" &&
+      s.cwd != null &&
+      (typeof s.cwd !== "string" || s.cwd.length > 500)
     )
       throw Error("Invalid text");
     if (a === "label") {

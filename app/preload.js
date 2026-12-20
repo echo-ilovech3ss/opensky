@@ -27,6 +27,7 @@ contextBridge.exposeInMainWorld("sky", {
         "settings",
         "checkUpdates",
         "automaticUpdates",
+        "fullAccess",
         "pointerMode",
         "account",
         "routerModels",

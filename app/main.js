@@ -51,6 +51,13 @@ const Live = require("./realtime");
 const focuscode = require("./focuscode");
 const { Gemini } = require("./gemini");
 const { MemoryStore } = require("./memory");
+const {
+  readWinUiTree,
+  hitTestWinUi,
+  runWinWindow,
+  findWinApp,
+} = require("./win-ui");
+const { isFullAccess, runTerminal } = require("./shell-tool");
 const LocalVision = require("./local-vision");
 const MiniCPM = require("./minicpm");
 const { Vercel, CustomGateway, gatewayModels } = require("./vercel");
@@ -226,6 +233,12 @@ async function desktopContext() {
       lastUiTree = tree;
       lastUiTreeAt = Date.now();
     }
+  } else if (process.platform === "win32") {
+    const tree = await readWinUiTree(primary().bounds);
+    if (tree) {
+      lastUiTree = tree;
+      lastUiTreeAt = Date.now();
+    }
   }
   const diff = prev && lastUiTree ? formatStateDiff(prev, lastUiTree) : "";
   const base = formatUiContext(lastUiTree, actionHistory);
@@ -273,6 +286,12 @@ ipcMain.handle("automaticUpdates", (_, enabled) => {
   config = next;
   updates.schedule(next.automaticUpdates);
 });
+ipcMain.handle("fullAccess", (_, enabled) => {
+  const next = { ...config, fullAccess: enabled === true };
+  fs.writeFileSync(configPath, JSON.stringify(next), { mode: 0o600 });
+  config = next;
+  logEvent("full-access-toggle", { enabled: next.fullAccess });
+});
 function settings() {
   return {
     version: app.getVersion(),
@@ -291,6 +310,7 @@ function settings() {
     preferences: config.preferences || "",
     focusAvailable: mac && fs.existsSync(focuscode.binary),
     focusCode: !!config.focusCode,
+    fullAccess: isFullAccess(config),
     slow: !!config.slow,
     pointerMode: pointerMode(config.pointerMode),
     speed: config.speed || "",
@@ -662,6 +682,13 @@ async function openProgram(name, targetApp = null) {
     return "";
   }
   if (mac) return openMacApp(name);
+  if (process.platform === "win32") {
+    const found = findWinApp(name);
+    if (found) {
+      const err = await shell.openPath(found);
+      if (!err) return "Opened " + path.basename(found, path.extname(found));
+    }
+  }
   return "Could not open " + name + ".";
 }
 async function act(steps, localOnly = false) {
@@ -709,6 +736,7 @@ async function act(steps, localOnly = false) {
         "clear",
         "open",
         "record",
+        "terminal",
         "wait",
         "ui_tree",
         "zoom_inspect",
@@ -724,6 +752,16 @@ async function act(steps, localOnly = false) {
       a !== "zoom_inspect"
     )
       showCaption(summarizeStep(s), "working");
+    if (a === "terminal") {
+      const out = await runTerminal(s.text, {
+        cwd: s.cwd || undefined,
+        timeoutMs: s.timeoutMs,
+        fullAccess: isFullAccess(config),
+        log: logEvent,
+      });
+      notes.push(out);
+      continue;
+    }
     if (overlayActions.includes(a)) {
       mark(s);
       continue;
@@ -790,8 +828,10 @@ async function act(steps, localOnly = false) {
         } catch {
           result = "Could not resize front window.";
         }
+      } else if (process.platform === "win32") {
+        result = await runWinWindow(s, primary().workArea);
       } else {
-        result = "Window tiling is supported on macOS.";
+        result = "Window tiling is supported on macOS and Windows.";
       }
       if (!localOnly) await delay(80);
       continue;
@@ -806,8 +846,17 @@ async function act(steps, localOnly = false) {
         } else {
           result = "No UI elements detected.";
         }
+      } else if (process.platform === "win32") {
+        const tree = await readWinUiTree(primary().bounds, s.app || "");
+        if (tree) {
+          lastUiTree = tree;
+          lastUiTreeAt = Date.now();
+          result = formatUiContext(tree, actionHistory);
+        } else {
+          result = "No UI elements detected.";
+        }
       } else {
-        result = "UI tree inspection is supported on macOS.";
+        result = "UI tree inspection is supported on macOS and Windows.";
       }
       continue;
     }
@@ -933,8 +982,10 @@ async function act(steps, localOnly = false) {
     }
     if (a.includes("click")) {
       let hit = null;
-      if (!localOnly && mac) {
-        hit = await hitTestUi(bounds, last);
+      if (!localOnly && (mac || process.platform === "win32")) {
+        hit = mac
+          ? await hitTestUi(bounds, last)
+          : await hitTestWinUi(bounds, last);
         const note = formatHitNote(s, hit);
         if (note) notes.push(note);
         if (
@@ -1102,6 +1153,7 @@ function connect() {
   return (live = new Client(key, {
     prepare,
     provider: mode,
+    fullAccess: isFullAccess(config),
     focusPlan:
       mode === "gemini" &&
       mac &&
@@ -1166,12 +1218,14 @@ function connect() {
       if (token !== epoch) return "";
       if (
         (mode === "gemini" || mode === "routerlive") &&
-        mac &&
-        systemPreferences.isTrustedAccessibilityClient(false) &&
+        (mac
+          ? systemPreferences.isTrustedAccessibilityClient(false)
+          : process.platform === "win32") &&
         (!lastUiTree || Date.now() - lastUiTreeAt > 1500)
       ) {
         if (!uiTreeRefreshing) {
-          uiTreeRefreshing = readUiTree(primary().bounds)
+          const reader = mac ? readUiTree : readWinUiTree;
+          uiTreeRefreshing = reader(primary().bounds)
             .then((tree) => {
               if (tree) {
                 lastUiTree = tree;

@@ -135,6 +135,9 @@ function saveConfig(config, prefs, storage, env = process.env) {
     preferences: prefs.preferences.slice(0, 3000),
     onboarded: true,
     autoListen: !!prefs.autoListen,
+    ...(typeof prefs.fullAccess === "boolean"
+      ? { fullAccess: prefs.fullAccess }
+      : {}),
   };
   if (id === "gemini" && typeof prefs.focusCode === "boolean")
     next.focusCode = prefs.focusCode;
