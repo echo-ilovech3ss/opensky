@@ -27,7 +27,28 @@ function prompt(preferences, extraContext = "", fullAccess = false) {
   );
 }
 
-function google(key, model, preferences, focus = false, fullAccess = false) {
+const THINKING_LEVELS = new Set(["MINIMAL", "LOW", "MEDIUM", "HIGH"]);
+
+function normalizeThinkingLevel(value) {
+  const v = String(value || "")
+    .trim()
+    .toUpperCase();
+  return THINKING_LEVELS.has(v) ? v : "";
+}
+
+function google(
+  key,
+  model,
+  preferences,
+  focus = false,
+  fullAccess = false,
+  options = {},
+) {
+  const thinkingLevel =
+    model === "gemini-4-live"
+      ? normalizeThinkingLevel(options?.thinkingLevel)
+      : "";
+  const proactiveVideo = model === "gemini-4-live" && !!options?.proactiveVideo;
   const handoff = focus
     ? "\nFor complex multi-step work, explicit FocusCode requests, uncertain targets, or after a missed action, call delegate_focuscode alone instead of guessing or retrying. It takes over the current user goal, observes the screen and executes the remaining work. Keep simple commands on desktop. After delegation, report the result or blocker briefly and do not issue more actions."
     : "";
@@ -42,7 +63,11 @@ function google(key, model, preferences, focus = false, fullAccess = false) {
         generationConfig: {
           responseModalities: ["AUDIO"],
           mediaResolution: "MEDIA_RESOLUTION_HIGH",
+          ...(thinkingLevel ? { thinkingConfig: { thinkingLevel } } : {}),
         },
+        ...(proactiveVideo
+          ? { proactivity: { proactiveAudio: true, proactiveVideo: true } }
+          : {}),
         systemInstruction: {
           parts: [
             { text: prompt(preferences, extraContext, fullAccess) + handoff },
@@ -279,4 +304,4 @@ function router(key, model, preferences, _focus = false, fullAccess = false) {
     },
   };
 }
-module.exports = { google, router };
+module.exports = { google, router, normalizeThinkingLevel };

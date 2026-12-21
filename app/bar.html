@@ -335,6 +335,22 @@
             sends background pointer events on Windows without hijacking your
             physical cursor.
           </p>
+          <label for="thinkingLevel">Gemini 4 Live thinking depth</label>
+          <select id="thinkingLevel">
+            <option value="">Default (fastest)</option>
+            <option value="MINIMAL">Minimal (ultra-low latency)</option>
+            <option value="LOW">Low (balanced reasoning)</option>
+            <option value="MEDIUM">Medium (deeper planning)</option>
+            <option value="HIGH">High (complex multi-step)</option>
+          </select>
+          <label class="row"
+            >Proactive screen alerts (Gemini 4 Live)
+            <input type="checkbox" id="proactiveVideo"
+          /></label>
+          <p>
+            Lets Gemini 4 Live speak up when important screen changes occur
+            without waiting to be prompted.
+          </p>
           <label class="row"
             >Slower mouse movement <input type="checkbox" id="slow"
           /></label>

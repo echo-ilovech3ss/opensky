@@ -94,6 +94,10 @@ class Gemini {
       this.preferences,
       !!this.focusPlan,
       !!this.fullAccess,
+      {
+        thinkingLevel: this.thinkingLevel,
+        proactiveVideo: !!this.proactiveVideo,
+      },
     );
     this.rate = this.wire.rate;
     this.seen = new Set();

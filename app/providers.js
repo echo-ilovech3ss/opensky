@@ -141,6 +141,18 @@ function saveConfig(config, prefs, storage, env = process.env) {
     ...(typeof prefs.virtualCursor === "boolean"
       ? { virtualCursor: prefs.virtualCursor }
       : {}),
+    ...(typeof prefs.thinkingLevel === "string"
+      ? {
+          thinkingLevel: ["MINIMAL", "LOW", "MEDIUM", "HIGH"].includes(
+            prefs.thinkingLevel.toUpperCase(),
+          )
+            ? prefs.thinkingLevel.toUpperCase()
+            : "",
+        }
+      : {}),
+    ...(typeof prefs.proactiveVideo === "boolean"
+      ? { proactiveVideo: prefs.proactiveVideo }
+      : {}),
   };
   if (id === "gemini" && typeof prefs.focusCode === "boolean")
     next.focusCode = prefs.focusCode;

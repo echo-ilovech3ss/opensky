@@ -650,6 +650,8 @@ async function openSettings(saved, reconnect = false) {
   $("focusCode").checked = !!prefs.focusCode;
   $("fullAccess").checked = !!prefs.fullAccess;
   $("virtualCursor").checked = prefs.virtualCursor !== false;
+  $("thinkingLevel").value = prefs.thinkingLevel || "";
+  $("proactiveVideo").checked = !!prefs.proactiveVideo;
   $("slow").checked = prefs.slow;
   $("autoListen").checked = prefs.autoListen;
   tabs("Connection");
@@ -720,6 +722,8 @@ async function save(listen) {
       focusCode: $("focusCode").checked,
       fullAccess: $("fullAccess").checked,
       virtualCursor: $("virtualCursor").checked,
+      thinkingLevel: $("thinkingLevel").value,
+      proactiveVideo: $("proactiveVideo").checked,
       slow: $("slow").checked,
       autoListen: canSpeak() && $("autoListen").checked && (!first || start),
     });

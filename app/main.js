@@ -342,6 +342,8 @@ function settings() {
     focusCode: !!config.focusCode,
     fullAccess: isFullAccess(config),
     virtualCursor: useVirtualCursor(),
+    thinkingLevel: config.thinkingLevel || "",
+    proactiveVideo: !!config.proactiveVideo,
     slow: !!config.slow,
     pointerMode: pointerMode(config.pointerMode),
     speed: config.speed || "",
@@ -1178,7 +1180,11 @@ async function act(steps, localOnly = false) {
     if (a === "type") {
       if (!localOnly && (mac || process.platform === "win32") && lastClickHit) {
         const activeApp =
-          typeof driver.active?.() === "string" ? driver.active() : "";
+          typeof driver.activeApp === "function"
+            ? driver.activeApp()
+            : typeof driver.active?.() === "string"
+              ? driver.active()
+              : "";
         const blocked = checkTypeSafety(lastClickHit, activeApp);
         if (blocked) {
           logEvent("type-blocked", {
@@ -1274,6 +1280,8 @@ function connect() {
     prepare,
     provider: mode,
     fullAccess: isFullAccess(config),
+    thinkingLevel: config.thinkingLevel || "",
+    proactiveVideo: !!config.proactiveVideo,
     focusPlan:
       mode === "gemini" &&
       mac &&

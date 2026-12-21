@@ -155,6 +155,7 @@ function quartz() {
 }
 function windows() {
   const lib = ffi.load("user32.dll");
+  const k32 = ffi.load("kernel32.dll");
   const move = lib.func("int SetCursorPos(int, int)");
   const mouse = lib.func(
     "void mouse_event(uint32_t, uint32_t, uint32_t, uint32_t, uintptr_t)",
@@ -163,6 +164,57 @@ function windows() {
   const active = lib.func("void *GetForegroundWindow()");
   const focus = lib.func("int SetForegroundWindow(void *)");
   const held = lib.func("int16_t GetAsyncKeyState(int)");
+  const winPid = lib.func(
+    "uint32_t GetWindowThreadProcessId(void *, _Out_ uint32_t *pid)",
+  );
+  const openProc = k32.func("void *OpenProcess(uint32_t, int, uint32_t)");
+  const queryImg = k32.func(
+    "int QueryFullProcessImageNameW(void *, uint32_t, uint16_t *, _Inout_ uint32_t *size)",
+  );
+  const closeHandle = k32.func("int CloseHandle(void *)");
+  const getWinText = lib.func("int GetWindowTextW(void *, uint16_t *, int)");
+  function activeApp() {
+    try {
+      const hwnd = active();
+      if (!hwnd) return "";
+      const pidBuf = [0];
+      winPid(hwnd, pidBuf);
+      if (!pidBuf[0]) return "";
+      // PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+      const hProc = openProc(0x1000, 0, pidBuf[0]);
+      if (hProc) {
+        try {
+          const cap = 512;
+          const nameBuf = new Uint16Array(cap);
+          const lenBuf = [cap];
+          if (queryImg(hProc, 0, nameBuf, lenBuf) && lenBuf[0] > 0) {
+            const full = Buffer.from(nameBuf.buffer, 0, lenBuf[0] * 2).toString(
+              "utf16le",
+            );
+            const base = full.split(/[\\/]/).pop() || "";
+            return base.replace(/\.exe$/i, "").toLowerCase();
+          }
+        } finally {
+          closeHandle(hProc);
+        }
+      }
+      return "";
+    } catch {
+      return "";
+    }
+  }
+  function activeTitle() {
+    try {
+      const hwnd = active();
+      if (!hwnd) return "";
+      const buf = new Uint16Array(256);
+      const n = getWinText(hwnd, buf, 256);
+      if (n <= 0) return "";
+      return Buffer.from(buf.buffer, 0, n * 2).toString("utf16le");
+    } catch {
+      return "";
+    }
+  }
   const pointStruct = ffi.struct("WinPt", { x: "long", y: "long" });
   const getCursor = lib.func("int GetCursorPos(_Out_ WinPt *p)");
   const windowFromPt = lib.func("void *WindowFromPoint(WinPt p)");
@@ -197,6 +249,8 @@ function windows() {
   }
   return {
     active,
+    activeApp,
+    activeTitle,
     focus,
     typing: () => windowsTyping(held),
     getCursorPos() {
