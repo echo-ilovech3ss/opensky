@@ -2,6 +2,8 @@
 // The model sees this block in every tool result so a long task survives
 // sliding-window context compression and per-round restarts.
 
+const { isStopWord, englishButton } = require("./words");
+
 const stopPhrases = [
   "stop",
   "stop it",
@@ -42,13 +44,20 @@ function isStopCommand(text) {
   if (!clean) return false;
   clean = clean.replace(/^(?:(?:ok(?:ay)?|hey|please|no|nope|um+)[, ]+)+/i, "");
   clean = clean.replace(/[, ]+(?:please|now|thanks|thank you)$/i, "");
-  return stopRegex.test(clean);
+  return stopRegex.test(clean) || isStopWord(clean);
 }
 
+const unspaced =
+  /[\p{sc=Han}\p{sc=Hira}\p{sc=Kana}\p{sc=Thai}\p{sc=Laoo}\p{sc=Khmr}\p{sc=Mymr}。、！？，；：「」『』（）]/u;
 function joinUtterance(a, b) {
   if (!a) return b;
   if (!b) return a;
-  return /\s$/.test(a) || /^[\s.,!?;:)]/.test(b) ? a + b : a + " " + b;
+  // Chinese, Japanese and Thai do not put spaces between words.
+  const joined =
+    /\s$/.test(a) ||
+    /^[\s.,!?;:)。、！？，；：」』）।؟،]/.test(b) ||
+    (unspaced.test(a.at(-1)) && unspaced.test(b[0]));
+  return joined ? a + b : a + " " + b;
 }
 
 function describeStep(step) {
@@ -91,7 +100,8 @@ function isPotentiallyIrreversible(steps) {
     if (
       (s.action === "click" || s.action === "double_click") &&
       typeof s.match === "string" &&
-      irreversibleLabelRegex.test(s.match)
+      (irreversibleLabelRegex.test(s.match) ||
+        irreversibleLabelRegex.test(englishButton(s.match)))
     ) {
       return true;
     }

@@ -20,6 +20,11 @@ const FRAME_INTERVAL = 1000;
 const POLL_INTERVAL = 250;
 
 // One capture at a time. Skip unchanged background frames.
+// Skips "ok" and "scroll down", but keeps short requests in scripts that say
+// more per letter.
+const substantial = (goal) =>
+  goal.length >= 15 || (/[^\x00-\u024f]/.test(goal) && goal.length >= 4);
+
 // A tool result must never be paired with a frame taken before the action.
 class ScreenStream {
   constructor(
@@ -710,7 +715,7 @@ class Gemini {
       const reply = turn.reply.trim();
       if (
         turn.rounds > 0 &&
-        goal.length >= 15 &&
+        substantial(goal) &&
         reply &&
         !/^(I was trying to|I'm just a language model)/i.test(reply) &&
         this.memory
@@ -899,8 +904,104 @@ class Gemini {
       }
     }
   }
+  useMemory(args) {
+    const op = String(args?.op || "recall");
+    let out = "Persistent memory is unavailable.";
+    if (this.memory) {
+      if (op === "remember") {
+        const res = this.memory.remember(args?.text, args?.tag, args?.key);
+        out = res.ok
+          ? (res.saved === false
+              ? "Only remembered until Opensky closes, because the memory file could not be written. Tell the user. "
+              : "") +
+            `${res.updated ? "Updated" : "Saved"} memory [${res.entry.tag}]${res.entry.key ? ` (${res.entry.key})` : ""}: ${res.entry.text}${res.updated && res.before !== res.entry.text ? ` (replaced: "${res.before}")` : ""}`
+          : res.error || "Could not save memory.";
+      } else if (op === "forget") {
+        const res = this.memory.forget(args?.query);
+        out = res.ok
+          ? res.removed || res.tasksRemoved || res.everything
+            ? `Forgot ${res.removed} matching memor${res.removed === 1 ? "y" : "ies"}${res.texts?.length ? ": " + res.texts.join(" | ") : ""}.`
+            : "Nothing in memory matches that, so nothing was removed."
+          : res.error || "Could not forget memory.";
+      } else {
+        const memCtx = this.memory.context();
+        const res = this.memory.recall(args?.query || "");
+        if (args?.query) {
+          const items = [
+            ...res.facts.map((f) => `- [${f.tag}] ${f.text}`),
+            ...res.tasks.map(
+              (t) => `- Task: ${t.goal}${t.summary ? " -> " + t.summary : ""}`,
+            ),
+          ];
+          out = items.length
+            ? `Matching memories:\n${items.join("\n")}`
+            : // The words can differ from the language it was saved in.
+              "No memory uses those words." +
+              (memCtx ? " Everything saved:\n" + memCtx : "");
+        } else {
+          out = memCtx || "Memory is empty right now.";
+        }
+      }
+    }
+    return out;
+  }
+  // A stopped task stays in memory, so "continue" works later, even after a
+  // restart.
+  rememberUnfinished() {
+    const { goal, actions, active } = this.task;
+    if (!this.memory || !active || !actions.length || !substantial(goal))
+      return;
+    this.memory.recordTask(
+      goal,
+      "done so far: " +
+        actions
+          .slice(-4)
+          // What was typed can be private. That it was typed is enough.
+          .map((a) => a.summary.replace(/type\("(?:\\.|[^"\\])*"\)/g, "type"))
+          .join("; "),
+      "",
+      true,
+    );
+  }
   async execute(turn, calls) {
     if (calls.every((c) => this.seen.has(c.id))) return;
+    // The model can save several facts at once, or save one while it works.
+    const notes = calls.filter((c) => c.name === "memory");
+    if (notes.length) {
+      calls = calls.filter((c) => c.name !== "memory");
+      const results = [];
+      for (const c of notes) {
+        if (!c.id || typeof c.id !== "string" || this.seen.has(c.id)) continue;
+        this.seen.add(c.id);
+        results.push({
+          id: c.id,
+          name: "memory",
+          response: { output: this.useMemory(c.args) },
+        });
+      }
+      if (calls.length || turn.pending) {
+        // Other results carry the new screen and wake the model.
+        if (results.length)
+          for (const msg of this.wire.results(results, null, true))
+            this.send(msg);
+        if (!calls.length) return;
+      } else {
+        if (!results.length) return;
+        const data = this.screen?.previous?.startsWith(jpeg)
+          ? this.screen.previous.slice(jpeg.length)
+          : "";
+        const progress = this.task.active ? this.task.context() : "";
+        if (progress) results.at(-1).response.output += "\n\n" + progress;
+        turn.audio = [];
+        turn.reply = "";
+        turn.previewed = false;
+        turn.toolTurn = this.direct;
+        turn.rounds += 1;
+        this.deadline(turn);
+        for (const msg of this.wire.results(results, data)) this.send(msg);
+        return;
+      }
+    }
     const single = !!(turn.builtin || turn.target);
     if ((single || turn.delegated) && turn.pending) return;
     if (turn.pending) return;
@@ -943,66 +1044,6 @@ class Gemini {
     turn.audio = [];
     turn.reply = "";
     turn.previewed = false;
-    if (calls.length === 1 && calls[0].name === "memory") {
-      const c = calls[0];
-      if (!c.id || typeof c.id !== "string" || this.seen.has(c.id)) return;
-      this.seen.add(c.id);
-      const op = String(c.args?.op || "recall");
-      let out = "Persistent memory is unavailable.";
-      if (this.memory) {
-        if (op === "remember") {
-          const res = this.memory.remember(
-            c.args?.text,
-            c.args?.tag,
-            c.args?.key,
-          );
-          out = res.ok
-            ? `${res.updated ? "Updated" : "Saved"} memory [${res.entry.tag}]${res.entry.key ? ` (${res.entry.key})` : ""}: ${res.entry.text}`
-            : res.error || "Could not save memory.";
-        } else if (op === "forget") {
-          const res = this.memory.forget(c.args?.query);
-          out = res.ok
-            ? `Forgot ${res.removed} matching memor${res.removed === 1 ? "y" : "ies"}.`
-            : res.error || "Could not forget memory.";
-        } else {
-          const memCtx = this.memory.context();
-          const res = this.memory.recall(c.args?.query || "");
-          if (c.args?.query) {
-            const items = [
-              ...res.facts.map((f) => `- [${f.tag}] ${f.text}`),
-              ...res.tasks.map(
-                (t) =>
-                  `- Task: ${t.goal}${t.summary ? " -> " + t.summary : ""}`,
-              ),
-            ];
-            out = items.length
-              ? `Matching memories:\n${items.join("\n")}`
-              : "No matching memories found.";
-          } else {
-            out = memCtx || "Memory is empty right now.";
-          }
-        }
-      }
-      const data = this.screen?.previous?.startsWith(jpeg)
-        ? this.screen.previous.slice(jpeg.length)
-        : "";
-      const progress = this.task.active ? this.task.context() : "";
-      turn.toolTurn = this.direct;
-      turn.rounds += 1;
-      this.deadline(turn);
-      for (const msg of this.wire.results(
-        [
-          {
-            id: c.id,
-            name: "memory",
-            response: { output: progress ? out + "\n\n" + progress : out },
-          },
-        ],
-        data,
-      ))
-        this.send(msg);
-      return;
-    }
     if (calls.length === 1 && calls[0].name === "delegate_focuscode") {
       if (turn.focusFailed) {
         const c = calls[0];
@@ -1276,6 +1317,7 @@ class Gemini {
       this.clearOverlay?.("confirm-label");
       this.confirmHighlighted = false;
     }
+    this.rememberUnfinished();
     this.task.reset();
     if (!this.turn) return;
     this.turn.audio = [];
@@ -1419,6 +1461,7 @@ class Gemini {
   }
   fail(message) {
     if (this.closed) return;
+    this.rememberUnfinished();
     this.close();
     this.error(message);
   }

@@ -81,11 +81,24 @@ test("MemoryStore persists facts & tasks across restarts with mode 0600 and boun
   assert.equal(reloaded.facts.length, MAX_FACTS);
   assert.equal(reloaded.tasks.length, MAX_TASKS);
 
-  // Corrupt JSON recovers safely
+  // Half-written copies from a crash are cleaned up, other files are not.
+  fs.writeFileSync(filePath + ".123.tmp", "old");
+  fs.writeFileSync(filePath + ".notes", "mine");
+  assert.equal(new MemoryStore(filePath).facts.length, MAX_FACTS);
+  assert.equal(fs.existsSync(filePath + ".123.tmp"), false);
+  assert.equal(fs.existsSync(filePath + ".notes"), true);
+
+  // A corrupt file comes back from its backup. Without one it starts fresh.
   fs.writeFileSync(filePath, "{not-valid-json");
   const recovered = new MemoryStore(filePath);
-  assert.deepEqual(recovered.facts, []);
-  assert.deepEqual(recovered.tasks, []);
+  assert.equal(recovered.facts.length, MAX_FACTS);
+  assert.equal(recovered.restored, true);
+  fs.writeFileSync(filePath, "{not-valid-json");
+  fs.writeFileSync(filePath + ".bak", "");
+  const fresh = new MemoryStore(filePath);
+  assert.deepEqual(fresh.facts, []);
+  assert.deepEqual(fresh.tasks, []);
+  assert.equal(fs.readFileSync(filePath + ".damaged", "utf8")[0], "{");
 });
 
 test("Gemini declares memory tool, injects Persistent Memory, remembers/forgets, and clears confirm highlight", async (t) => {
@@ -216,4 +229,131 @@ test("Gemini declares memory tool, injects Persistent Memory, remembers/forgets,
     { id: "m3", name: "memory", args: { op: "forget", query: "VS Code" } },
   ]);
   assert.match(lastResp(), /Forgot 1 matching memory/);
+});
+
+test("memory keeps facts apart, works in any script and never loses a secret to disk", (t) => {
+  const file = tmpMemoryPath(t);
+  const m = new MemoryStore(file);
+  m.remember("The dog is called Rex", "pets");
+  m.remember("The cat is called Rex", "pets");
+  m.remember("मेरी बहन का नाम प्रिया है", "personal");
+  m.remember("お気に入りの音楽はジャズです", "preference");
+  m.remember("Meeting room 7 is on floor 2", "work");
+  m.remember("Meeting room 9 is on floor 4", "work");
+  assert.equal(m.stats().facts, 6);
+
+  const again = new MemoryStore(file);
+  const first = (q) => again.recall(q).facts[0]?.text;
+  assert.match(first("what is my cat called"), /cat/);
+  assert.match(first("बहन का नाम क्या है"), /प्रिया/);
+  assert.match(first("音楽"), /ジャズ/);
+  assert.match(first("where is room 9"), /floor 4/);
+
+  // A short word must not delete whatever happens to contain it.
+  again.remember("Education budget is tracked in Sheets", "work");
+  assert.equal(again.forget("cat").removed, 1);
+  assert.match(again.context(), /Education budget/);
+  for (let i = 0; i < 8; i++) again.remember(`Client ${i} pays monthly`);
+  const broad = again.forget("pays monthly");
+  assert.equal(broad.ok, false);
+  assert.match(broad.error, /8 memories match/);
+
+  for (const secret of [
+    "My password is hunter22",
+    "Card 4242 4242 4242 4242",
+    "मेरा पासवर्ड है राज123",
+    "key sk-abcdefghijklmnopqrstu",
+  ])
+    assert.equal(again.remember(secret).ok, false, secret);
+  assert.equal(again.remember("Uses Bitwarden as password manager").ok, true);
+  assert.doesNotMatch(fs.readFileSync(file, "utf8"), /hunter22|4242/);
+
+  // Forgetting reaches every copy on disk.
+  again.forget("प्रिया");
+  for (const name of fs.readdirSync(path.dirname(file)))
+    assert.doesNotMatch(
+      fs.readFileSync(path.join(path.dirname(file), name), "utf8"),
+      /प्रिया/,
+    );
+});
+
+test("a full memory keeps preferences, shows them first and says when it can't save", (t) => {
+  const file = tmpMemoryPath(t);
+  const m = new MemoryStore(file);
+  m.save = () => true;
+  m.remember("Default browser is Zen", "preference", "default_browser");
+  m.remember("Speaks Hindi and English", "profile", "languages");
+  for (let i = 0; i < MAX_FACTS + 200; i++)
+    m.remember(`Passing note number ${i} about nothing in particular`);
+  assert.equal(m.facts.length, MAX_FACTS);
+  const context = m.context();
+  assert.match(context, /Default browser is Zen/);
+  assert.match(context, /Speaks Hindi/);
+  assert.match(context, /more saved facts are not shown/);
+  assert.ok(context.length < 10000);
+
+  const blocked = path.join(path.dirname(file), "file");
+  fs.writeFileSync(blocked, "");
+  const stuck = new MemoryStore(path.join(blocked, "memory.json"));
+  assert.equal(stuck.remember("Likes tea").saved, false);
+  assert.match(stuck.context(), /Likes tea/);
+});
+
+test("several memory calls at once, or beside a click, all count and keep the session alive", async (t) => {
+  const file = tmpMemoryPath(t);
+  const memory = new MemoryStore(file);
+  const acted = [];
+  const bot = new Gemini(
+    "google-test",
+    {
+      provider: "gemini",
+      model: defaults.gemini,
+      preferences: "",
+      memory,
+      frame: async () => blue,
+      arm() {},
+      cancel() {},
+      status() {},
+      done() {},
+      error: (m) => assert.fail("Unexpected error: " + m),
+      act: async (steps) => (acted.push(steps), "Executed"),
+    },
+    Socket,
+  );
+  t.after(() => bot.close());
+  const ready = bot.voiceReady();
+  bot.ws.open();
+  bot.ws.message({ setupComplete: {} });
+  await ready;
+  await bot.ask("सुनो ज़रा ब्राउज़र खोलो");
+  const save = (id, text) => ({
+    id,
+    name: "memory",
+    args: { op: "remember", text },
+  });
+  await bot.execute(bot.turn, [
+    save("a", "Sister is Priya"),
+    save("b", "Brother is Arjun"),
+  ]);
+  await bot.execute(bot.turn, [
+    save("c", "Works from Pune"),
+    {
+      id: "d",
+      name: "desktop",
+      args: { steps: [{ action: "click", x: 5, y: 5 }] },
+    },
+  ]);
+  assert.equal(new MemoryStore(file).stats().facts, 3);
+  assert.equal(acted.length, 1);
+  const answered = bot.ws.sent
+    .filter((m) => m.toolResponse)
+    .flatMap((m) => m.toolResponse.functionResponses.map((r) => r.id));
+  assert.deepEqual(answered, ["a", "b", "c", "d"]);
+
+  // Stopping halfway leaves a trail to continue from, even after a restart.
+  bot.barge();
+  assert.match(
+    new MemoryStore(file).context(),
+    /Stopped before they were finished[\s\S]*ब्राउज़र खोलो/,
+  );
 });

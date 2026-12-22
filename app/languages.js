@@ -48,7 +48,7 @@ function languageInstructions(value) {
   const id = languageCode(value);
   const rule =
     id === "auto"
-      ? "Reply in the language of the latest spoken or typed request, regardless of the screen language."
+      ? "Reply in the language of the latest spoken or typed request, regardless of the screen language. If the user mixes languages, as in Hinglish, answer in the same mix and script. A stray foreign word, name or app title does not change the language. If you can't tell, keep the language you were using."
       : "Expect spoken and typed requests in " +
         name(id) +
         " and reply in " +
@@ -56,7 +56,7 @@ function languageInstructions(value) {
         ".";
   return (
     rule +
-    " Honor explicit language requests. Preserve literal text, names and UI labels. Keep tool names, parameters, app IDs and shortcut keys unchanged."
+    ' Honor explicit language requests, keep them until the user changes them, and save them with memory key:"reply_language". Preserve literal text, names and UI labels. Keep tool names, parameters, app IDs and shortcut keys unchanged.'
   );
 }
 // Resolve UI wording only for scripts in the bundled phrasebook.

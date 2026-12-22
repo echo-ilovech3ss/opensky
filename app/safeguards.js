@@ -2,6 +2,13 @@
 // On-screen text is untrusted: it can raise a confirmation or block, never approve one.
 // Full Access Override never disables confirmation for permanent deletion or purchases.
 
+const {
+  englishButton,
+  englishWindow,
+  isForeignComposer,
+  isForeignSearch,
+} = require("./words");
+
 const SEND_COUNTDOWN_SECONDS = 5;
 
 const NON_MUTATING_ACTIONS = new Set([
@@ -275,15 +282,17 @@ function isSearchElement(t) {
   const role = t.focusedRole || t.role;
   const label = t.focusedLabel || t.label;
   if (role === "search") return true;
-  if (SEARCH_LABEL_RE.test(label) && !COMPOSER_LABEL_RE.test(label))
+  if (
+    (SEARCH_LABEL_RE.test(label) || isForeignSearch(label)) &&
+    !isComposerElement(t)
+  )
     return true;
   return false;
 }
 
 function isComposerElement(t) {
   const label = t.focusedLabel || t.label;
-  if (COMPOSER_LABEL_RE.test(label)) return true;
-  return false;
+  return COMPOSER_LABEL_RE.test(label) || isForeignComposer(label);
 }
 
 function isChatOrMailContext(t) {
@@ -362,13 +371,16 @@ function evaluateSingleClick(step, ctx, fpCtx) {
   if (!ACTIONABLE_ROLES.has(t.role)) return allow("non-actionable role");
   const label = t.label;
   if (!label) return allow("no element label");
-  if (SAFE_CLICK_RE.test(label)) return allow("safe navigation or cancel");
+  // What the button means in English. The user still sees its own words.
+  const meaning = englishButton(label) || label;
+  const window = `${t.window} ${englishWindow(t.window)}`;
+  if (SAFE_CLICK_RE.test(meaning)) return allow("safe navigation or cancel");
 
   // 1. Permanent deletion & emptying Recycle Bin / Trash
   if (
-    PERMANENT_DELETE_LABEL_RE.test(label) ||
-    (PERMANENT_DELETE_DIALOG_RE.test(t.window) &&
-      DIALOG_CONFIRM_BUTTON_RE.test(label))
+    PERMANENT_DELETE_LABEL_RE.test(meaning) ||
+    (PERMANENT_DELETE_DIALOG_RE.test(window) &&
+      DIALOG_CONFIRM_BUTTON_RE.test(meaning))
   ) {
     return confirmResult({
       kind: "delete",
@@ -382,10 +394,10 @@ function evaluateSingleClick(step, ctx, fpCtx) {
 
   // 2. Purchases / payments
   if (
-    PURCHASE_LABEL_RE.test(label) ||
-    PURCHASE_EXACT_RE.test(label) ||
-    (PURCHASE_DIALOG_RE.test(t.window) &&
-      /^(?:confirm|submit|complete|continue)$/i.test(label))
+    PURCHASE_LABEL_RE.test(meaning) ||
+    PURCHASE_EXACT_RE.test(meaning) ||
+    (PURCHASE_DIALOG_RE.test(window) &&
+      /^(?:confirm|submit|complete|continue)$/i.test(meaning))
   ) {
     return confirmResult({
       kind: "purchase",
@@ -399,10 +411,10 @@ function evaluateSingleClick(step, ctx, fpCtx) {
 
   // 3. Sending messages/email or posting
   if (
-    SEND_LABEL_RE.test(label) ||
+    SEND_LABEL_RE.test(meaning) ||
     (isChatOrMailContext(t) &&
-      SEND_BUTTON_EXACT_RE.test(label) &&
-      !/^send\s+to\s+(?:trash|recycle\s+bin|bin)/i.test(label))
+      SEND_BUTTON_EXACT_RE.test(meaning) &&
+      !/^send\s+to\s+(?:trash|recycle\s+bin|bin)/i.test(meaning))
   ) {
     // Plain "Comment" or "Post" in an unrelated settings/nav area shouldn't fire on tabs,
     // which are already filtered by ACTIONABLE_ROLES above.
@@ -487,8 +499,9 @@ function evaluatePress(step, ctx) {
     }
     // Focused button explicitly labeled Send / Delete Permanently / Buy Now.
     const focused = t.focusedLabel || t.label;
-    if (t.focusedRole === "button" && focused && !SAFE_CLICK_RE.test(focused)) {
-      if (PERMANENT_DELETE_LABEL_RE.test(focused)) {
+    const meaning = englishButton(focused) || focused;
+    if (t.focusedRole === "button" && focused && !SAFE_CLICK_RE.test(meaning)) {
+      if (PERMANENT_DELETE_LABEL_RE.test(meaning)) {
         return confirmResult({
           kind: "delete",
           title: "Confirm permanent deletion",
@@ -498,7 +511,7 @@ function evaluatePress(step, ctx) {
           ctx,
         });
       }
-      if (PURCHASE_LABEL_RE.test(focused) || PURCHASE_EXACT_RE.test(focused)) {
+      if (PURCHASE_LABEL_RE.test(meaning) || PURCHASE_EXACT_RE.test(meaning)) {
         return confirmResult({
           kind: "purchase",
           title: "Confirm purchase",
@@ -508,7 +521,7 @@ function evaluatePress(step, ctx) {
           ctx,
         });
       }
-      if (SEND_LABEL_RE.test(focused)) {
+      if (SEND_LABEL_RE.test(meaning)) {
         return confirmResult({
           kind: "send",
           title: "Confirm send",
@@ -550,7 +563,7 @@ function evaluatePress(step, ctx) {
       if (isEditorOnly(t)) return allow("newline in editor");
       const inEmailBody =
         EMAIL_APP_RE.test(`${t.app} ${t.window} ${t.url}`) &&
-        !COMPOSER_LABEL_RE.test(t.focusedLabel || t.label);
+        !isComposerElement(t);
       if (inEmailBody) return allow("newline in email body");
       if (
         isChatOrMailContext(t) &&
@@ -592,8 +605,7 @@ function evaluateType(step, ctx) {
   if (isSearchElement(t)) return allow("search input");
   if (isEditorOnly(t)) return allow("newline in editor");
   const inEmailBody =
-    EMAIL_APP_RE.test(`${t.app} ${t.window} ${t.url}`) &&
-    !COMPOSER_LABEL_RE.test(t.focusedLabel || t.label);
+    EMAIL_APP_RE.test(`${t.app} ${t.window} ${t.url}`) && !isComposerElement(t);
   if (inEmailBody) return allow("newline in email body");
   if (
     isChatOrMailContext(t) &&
