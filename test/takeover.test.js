@@ -300,3 +300,103 @@ test("Gemini.setPaused keeps task goal and resumes with a fresh screenshot and c
   assert.match(textPart.text, /Fresh snapshot/);
   assert.match(textPart.text, /Open Calculator and compute 2\+2/);
 });
+
+test("finding 3: holdDeadline pauses Gemini's 30s turn timer while awaiting approval", async (t) => {
+  let failed = null;
+  let recovered = false;
+  const bot = new Gemini(
+    "google-test",
+    {
+      provider: "gemini",
+      model: "gemini-4-live",
+      preferences: "",
+      status: () => {},
+      done: () => {},
+      cancel: () => {},
+      arm: () => {},
+      error: (e) => {
+        failed = e;
+      },
+      frame: async () => "data:image/jpeg;base64,FRAME1",
+      context: async () => "[Desktop Context]",
+      act: async () => "Executed",
+    },
+    FakeSocket,
+  );
+  t.after(() => bot.close());
+  const ready = bot.voiceReady();
+  const ws = bot.ws;
+  ws.open();
+  ws.message({ setupComplete: {} });
+  await ready;
+
+  const origRecover = bot.recover.bind(bot);
+  bot.recover = async (...args) => {
+    recovered = true;
+    return origRecover(...args);
+  };
+
+  await bot.ask("Delete temp folder");
+  assert.equal(typeof bot.holdDeadline, "function");
+  assert.ok(bot.timer);
+
+  bot.holdDeadline(true);
+  assert.equal(bot.timer, null);
+
+  // Calling deadline() while held (e.g. trailing delta/audio) must not restart timer.
+  bot.deadline(bot.turn);
+  assert.equal(bot.timer, null);
+
+  // Releasing hold restarts the deadline timer.
+  bot.holdDeadline(false);
+  assert.ok(bot.timer);
+  assert.equal(failed, null);
+  assert.equal(recovered, false);
+});
+
+test("finding 9: new spoken request during takeover pause cancels pending resume", async (t) => {
+  let resumeCancelled = [];
+  const bot = new Gemini(
+    "google-test",
+    {
+      provider: "gemini",
+      model: "gemini-4-live",
+      preferences: "",
+      status: () => {},
+      done: () => {},
+      cancel: () => {},
+      arm: () => {},
+      onResumeCancelled: (reason) => resumeCancelled.push(reason),
+      error: (e) => {
+        throw Error(e);
+      },
+      frame: async () => "data:image/jpeg;base64,FRAME1",
+      context: async () => "[Desktop Context]",
+      act: async () => "Executed",
+    },
+    FakeSocket,
+  );
+  t.after(() => bot.close());
+  const ready = bot.voiceReady();
+  const ws = bot.ws;
+  ws.open();
+  ws.message({ setupComplete: {} });
+  await ready;
+
+  bot.streaming = true;
+  await bot.ask("First task");
+  assert.equal(await bot.setPaused(true), true);
+  assert.equal(bot.paused, true);
+
+  // User speaks a new request during the pause.
+  ws.message({
+    voiceActivity: { type: "ACTIVITY_END" },
+    serverContent: { inputTranscription: { text: "Check weather instead" } },
+  });
+  await Promise.resolve();
+
+  assert.equal(bot.paused, false);
+  assert.equal(bot.pausedState, null);
+  assert.ok(bot.turn);
+  assert.ok(resumeCancelled.length >= 1);
+});

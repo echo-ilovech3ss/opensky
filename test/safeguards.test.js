@@ -430,3 +430,237 @@ test("targetFingerprint detects window or element changes after approval", () =>
   assert.equal(before, same);
   assert.notEqual(before, switched);
 });
+
+test("finding 6: classifies both hit-test and resolved element labels and picks stricter verdict", () => {
+  // Hit-test returns a benign statictext/group wrapper while resolved element is Delete permanently.
+  const hiddenDelete = evaluateStep(
+    { action: "click", x: 400, y: 300, match: "Delete permanently" },
+    {
+      hit: { app: "Chrome", hit: { r: "statictext", t: "Confirm" } },
+      element: { r: "button", t: "Delete permanently" },
+      tree: { app: "Chrome", window: "Settings" },
+    },
+  );
+  assert.equal(hiddenDelete.decision, "confirm");
+  assert.equal(hiddenDelete.kind, "delete");
+  assert.equal(hiddenDelete.requiresApproval, true);
+
+  // Reverse: resolved element looks benign ("Cancel") while hit-test lands on "Empty Trash".
+  const shiftedHit = evaluateStep(
+    { action: "click", x: 400, y: 300, match: "Cancel" },
+    {
+      hit: { app: "Finder", hit: { r: "button", t: "Empty Trash" } },
+      element: { r: "button", t: "Cancel" },
+      tree: { app: "Finder", window: "Trash" },
+    },
+  );
+  assert.equal(shiftedHit.decision, "confirm");
+  assert.equal(shiftedHit.kind, "delete");
+  assert.equal(shiftedHit.requiresApproval, true);
+
+  // Resolved element is Send button while hit-test returns an icon inside it.
+  const iconInsideSend = evaluateStep(
+    { action: "click", x: 500, y: 500 },
+    {
+      hit: { app: "Slack", hit: { r: "image", t: "icon" } },
+      element: { r: "button", t: "Send message" },
+      tree: { app: "Slack", window: "#eng - Slack" },
+    },
+  );
+  assert.equal(iconInsideSend.decision, "confirm");
+  assert.equal(iconInsideSend.kind, "send");
+});
+
+test("finding 7: applies terminal rules to commands typed into terminal windows", () => {
+  // type with newline in Windows Terminal
+  const typedBlock = evaluateStep(
+    { action: "type", text: "rm -rf /\n" },
+    { tree: { app: "WindowsTerminal", window: "PowerShell" } },
+  );
+  assert.equal(typedBlock.decision, "block");
+
+  const typedConfirm = evaluateStep(
+    { action: "type", text: "Remove-Item -Recurse -Force ./build\r\n" },
+    { tree: { app: "wt", window: "Windows PowerShell" } },
+  );
+  assert.equal(typedConfirm.decision, "confirm");
+  assert.equal(typedConfirm.kind, "delete");
+
+  // press Enter with previously typed text on current line
+  const enterConfirm = evaluateStep(
+    { action: "press", text: "enter" },
+    {
+      tree: { app: "cmd", window: "Command Prompt" },
+      terminalLine: "rmdir /s /q dist",
+    },
+  );
+  assert.equal(enterConfirm.decision, "confirm");
+  assert.equal(enterConfirm.kind, "delete");
+
+  // partial typed text + newline completes the command
+  const partialPlusNewline = evaluateStep(
+    { action: "type", text: "-rf /\n" },
+    {
+      tree: { app: "bash", window: "Ubuntu" },
+      terminalLine: "rm ",
+    },
+  );
+  assert.equal(partialPlusNewline.decision, "block");
+
+  // VS Code integrated terminal focused
+  const vscodeTerm = evaluateStep(
+    { action: "type", text: "rm -rf ./out\n" },
+    {
+      tree: {
+        app: "Code",
+        window: "project - Visual Studio Code",
+        focused: { r: "textarea", t: "Terminal 1, powershell" },
+      },
+    },
+  );
+  assert.equal(vscodeTerm.decision, "confirm");
+  assert.equal(vscodeTerm.kind, "delete");
+
+  // Safe command typed into terminal stays allowed
+  const safeTerm = evaluateStep(
+    { action: "type", text: "git status\n" },
+    { tree: { app: "WindowsTerminal", window: "PowerShell" } },
+  );
+  assert.equal(safeTerm.decision, "allow");
+});
+
+test("finding 8: unwraps shell wrappers, single &, xargs, and flags -EncodedCommand", () => {
+  // cmd /c
+  const cmdWrap = evaluateStep({
+    action: "terminal",
+    text: 'cmd /c "del /f /q secret.txt"',
+  });
+  assert.equal(cmdWrap.decision, "confirm");
+  assert.equal(cmdWrap.kind, "delete");
+
+  // powershell -Command
+  const psWrap = evaluateStep({
+    action: "terminal",
+    text: 'powershell -NoProfile -Command "Remove-Item -Recurse -Force build"',
+  });
+  assert.equal(psWrap.decision, "confirm");
+  assert.equal(psWrap.kind, "delete");
+
+  // bash -c
+  const bashWrap = evaluateStep({
+    action: "terminal",
+    text: "bash -c 'echo hi; rm -rf /'",
+  });
+  assert.equal(bashWrap.decision, "block");
+
+  // xargs rm
+  const xargsWrap = evaluateStep({
+    action: "terminal",
+    text: "find . -name '*.tmp' | xargs -0 -r rm -f",
+  });
+  assert.equal(xargsWrap.decision, "confirm");
+  assert.equal(xargsWrap.kind, "delete");
+
+  // single & separator (echo must not hide the next command)
+  const singleAmp = evaluateStep({
+    action: "terminal",
+    text: "echo ok & del /q notes.txt",
+  });
+  assert.equal(singleAmp.decision, "confirm");
+  assert.equal(singleAmp.kind, "delete");
+
+  // -EncodedCommand (benign payload still requires confirmation)
+  const encodedBenign = Buffer.from("Write-Host hi", "utf16le").toString(
+    "base64",
+  );
+  const psEnc = evaluateStep({
+    action: "terminal",
+    text: `powershell -NoProfile -EncodedCommand ${encodedBenign}`,
+  });
+  assert.equal(psEnc.decision, "confirm");
+  assert.equal(psEnc.requiresApproval, true);
+
+  // -EncodedCommand with catastrophic payload is blocked
+  const encodedBad = Buffer.from(
+    "Format-Volume -DriveLetter C",
+    "utf16le",
+  ).toString("base64");
+  const psEncBad = evaluateStep({
+    action: "terminal",
+    text: `pwsh -enc ${encodedBad}`,
+  });
+  assert.equal(psEncBad.decision, "block");
+
+  // False positives: safe wrapped commands and redirections remain allowed
+  assert.equal(
+    evaluateStep({
+      action: "terminal",
+      text: 'powershell -NoProfile -Command "Write-Host hello"',
+    }).decision,
+    "allow",
+  );
+  assert.equal(
+    evaluateStep({
+      action: "terminal",
+      text: 'echo "a & rm -rf /"',
+    }).decision,
+    "allow",
+  );
+  assert.equal(
+    evaluateStep({
+      action: "terminal",
+      text: "node script.js 2>&1",
+    }).decision,
+    "allow",
+  );
+});
+
+test("finding 10: Shift+Delete in a code editor cuts a line instead of prompting", () => {
+  // Editor focused in VS Code / Code.exe / Cursor / Sublime / Notepad++
+  for (const [app, window, focused] of [
+    ["Code", "main.js - Visual Studio Code", { r: "textarea", t: "main.js" }],
+    ["Code.exe", "app.js - Visual Studio Code", { r: "edit", t: "Editor" }],
+    ["Cursor", "index.ts - Cursor", { r: "textarea", t: "index.ts" }],
+    ["sublime_text", "notes.md - Sublime Text", { r: "edit", t: "" }],
+    ["notepad++", "foo.txt - Notepad++", { r: "edit", t: "" }],
+  ]) {
+    assert.equal(
+      evaluateStep(
+        { action: "press", text: "shift+delete" },
+        { tree: { app, window, focused } },
+      ).decision,
+      "allow",
+      `${app} editor should allow Shift+Delete`,
+    );
+  }
+
+  // Still prompts in VS Code Explorer file tree
+  const explorerTree = evaluateStep(
+    { action: "press", text: "shift+delete" },
+    {
+      tree: {
+        app: "Code",
+        window: "project - Visual Studio Code",
+        focused: { r: "treeitem", t: "important.js" },
+      },
+    },
+  );
+  assert.equal(explorerTree.decision, "confirm");
+  assert.equal(explorerTree.kind, "delete");
+
+  // Still prompts in File Explorer and mail apps
+  assert.equal(
+    evaluateStep(
+      { action: "press", text: "shift+delete" },
+      { tree: { app: "explorer.exe", window: "Downloads" } },
+    ).decision,
+    "confirm",
+  );
+  assert.equal(
+    evaluateStep(
+      { action: "press", text: "shift+delete" },
+      { tree: { app: "Outlook", window: "Inbox - Outlook" } },
+    ).decision,
+    "confirm",
+  );
+});

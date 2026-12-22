@@ -56,7 +56,22 @@ const EMAIL_APP_RE =
   /\b(?:outlook|mail|thunderbird|gmail|mail\.google\.com|outlook\.live|outlook\.office|yahoo\s+mail|proton\s*mail|fastmail|superhuman|spark|airmail|postbox)\b/i;
 
 const EDITOR_APP_RE =
-  /^(?:code|vscode|visual\s*studio\s*code|cursor|windsurf|zed|sublime|sublime_text|notepad|notepad\+\+|word|winword|libreoffice|soffice|pages|textedit|vim|nvim|emacs|obsidian|notion|typora|gedit|kate|atom)$/i;
+  /^(?:code|vscode|visual\s*studio\s*code|cursor|windsurf|zed|sublime|sublime_text|notepad|notepad\+\+|word|winword|libreoffice|soffice|pages|textedit|vim|nvim|neovide|emacs|obsidian|notion|typora|gedit|kate|geany|atom|webstorm|intellij|idea|pycharm|goland|rider|clion|rubymine|phpstorm|android\s*studio|xcode|helix)$/i;
+
+const CODE_EDITOR_APP_RE =
+  /^(?:code|vscode|visual\s*studio\s*code|cursor|windsurf|zed|sublime|sublime_text|notepad\+\+|vim|nvim|neovide|emacs|atom|webstorm|intellij|idea|pycharm|goland|rider|clion|rubymine|phpstorm|android\s*studio|xcode|helix|kate|gedit|geany)$/i;
+
+const CODE_EDITOR_TITLE_RE =
+  /\b(?:visual\s*studio\s*code|cursor|windsurf|sublime\s*text|notepad\+\+|neovide|webstorm|intellij\s*idea|pycharm|goland|rider)\b/i;
+
+const TERMINAL_APP_RE =
+  /^(?:xterm|wt|windowsterminal|windows\s*terminal|powershell|pwsh|cmd|conhost|openconsole|wezterm|alacritty|kitty|iterm2?|terminal|konsole|gnometerminal|gnome-terminal|bash|sh|zsh|fish|ash|mintty|hyper|warp|tabby|cmder|conemu|conemu64|gitbash|git-bash)$/i;
+
+const TERMINAL_TITLE_RE =
+  /\b(?:command\s*prompt|windows\s*powershell|powershell\s*\d*|git\s*bash|mingw64|wsl|ubuntu\s*[-—]|terminal\s*\d+|integrated\s*terminal|bash\s*[-—]|zsh\s*[-—])\b/i;
+
+const TERMINAL_ELEMENT_RE =
+  /^(?:terminal(?:\s+\d+)?|integrated\s+terminal|powershell|pwsh|cmd|bash|zsh|shell|console)(?:\b|,|$)/i;
 
 const SEARCH_LABEL_RE =
   /\b(?:search|find|filter|jump\s+to|go\s+to|address(?:\s+and\s+search)?|location|url|quick\s+switcher|command\s+palette|lookup|query)\b/i;
@@ -139,6 +154,26 @@ function norm(s) {
     .trim();
 }
 
+function stripExe(name) {
+  return norm(name).replace(/\.exe$/i, "");
+}
+
+function verdictSeverity(v) {
+  if (!v || v.decision === "allow") return 0;
+  if (v.decision === "block") return 3;
+  if (v.requiresApproval) return 2;
+  return 1;
+}
+
+function stricterVerdict(a, b) {
+  const sa = verdictSeverity(a);
+  const sb = verdictSeverity(b);
+  if (sb > sa) return b;
+  if (sa > sb) return a;
+  if (sa === 2 && a.kind !== b.kind && b.kind === "delete") return b;
+  return a;
+}
+
 function targetInfo(step = {}, ctx = {}) {
   const app = norm(ctx.hit?.app || ctx.tree?.app || ctx.activeApp || "");
   const window = norm(ctx.tree?.window || ctx.activeTitle || "");
@@ -186,12 +221,23 @@ function targetFingerprint(step = {}, ctx = {}) {
     step.x != null && step.y != null
       ? `${Math.round(step.x)},${Math.round(step.y)}`
       : "";
+  const hitLabel = ctx.hit?.hit
+    ? `${norm(ctx.hit.hit.r).toLowerCase()}:${norm(ctx.hit.hit.t).toLowerCase().slice(0, 80)}`
+    : "";
+  const elLabel = ctx.element
+    ? `${norm(ctx.element.r).toLowerCase()}:${norm(ctx.element.t).toLowerCase().slice(0, 80)}`
+    : "";
+  const termLine =
+    typeof ctx.terminalLine === "string" ? ctx.terminalLine.slice(-120) : "";
   return JSON.stringify([
     action,
     t.app.toLowerCase(),
     t.window.toLowerCase().slice(0, 120),
     t.role,
     t.label.toLowerCase().slice(0, 120),
+    hitLabel,
+    elLabel,
+    termLine,
     payload || coords,
   ]);
 }
@@ -240,8 +286,9 @@ function isComposerElement(t) {
 }
 
 function isChatOrMailContext(t) {
-  if (EDITOR_APP_RE.test(t.app) && !isComposerElement(t)) return false;
-  if (CHAT_OR_MAIL_APP_RE.test(t.app)) return true;
+  const app = stripExe(t.app);
+  if (EDITOR_APP_RE.test(app) && !isComposerElement(t)) return false;
+  if (CHAT_OR_MAIL_APP_RE.test(app)) return true;
   if (CHAT_OR_MAIL_TITLE_RE.test(`${t.window} ${t.url}`)) return true;
   if (isComposerElement(t)) return true;
   return false;
@@ -254,10 +301,60 @@ function isPostContext(t) {
 }
 
 function isEditorOnly(t) {
-  return EDITOR_APP_RE.test(t.app) && !isComposerElement(t);
+  return EDITOR_APP_RE.test(stripExe(t.app)) && !isComposerElement(t);
 }
 
-function evaluateClick(step, ctx) {
+function isCodeEditorContext(t) {
+  const role = t.focusedRole || t.role;
+  // In an editor's Explorer/file tree, Shift+Delete permanently deletes files.
+  if (role === "treeitem" || role === "listitem") return false;
+  const app = stripExe(t.app);
+  if (CODE_EDITOR_APP_RE.test(app)) return true;
+  if (CODE_EDITOR_TITLE_RE.test(t.window)) return true;
+  return false;
+}
+
+function isTerminalContext(t) {
+  const app = stripExe(t.app);
+  const appKey = app.replace(/\s+/g, "");
+  if (TERMINAL_APP_RE.test(app) || TERMINAL_APP_RE.test(appKey)) return true;
+  if (TERMINAL_TITLE_RE.test(t.window)) return true;
+  if (EDITOR_APP_RE.test(app)) {
+    const fl = t.focusedLabel || "";
+    const l = t.label || "";
+    if (
+      (fl && !/\.\w{1,5}$/.test(fl) && TERMINAL_ELEMENT_RE.test(fl)) ||
+      (l && !/\.\w{1,5}$/.test(l) && TERMINAL_ELEMENT_RE.test(l))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isTerminalTarget(ctx = {}) {
+  return isTerminalContext(targetInfo({ action: "type" }, ctx));
+}
+
+function needsFreshUiTree(step, platform = process.platform) {
+  if (!step || typeof step !== "object") return false;
+  const action = String(step.action || "");
+  if (action === "type") return /[\r\n]/.test(String(step.text || ""));
+  if (action === "press") {
+    const { mods, key } = normalizeChord(step.text, platform);
+    if (key === "enter") {
+      // Plain Shift+Enter inserts a newline and does not submit.
+      if (mods.has("shift") && mods.size === 1) return false;
+      return true;
+    }
+    if (key === "delete") return true;
+    if (key === "backspace" && (mods.has("cmd") || mods.has("ctrl")))
+      return true;
+  }
+  return false;
+}
+
+function evaluateSingleClick(step, ctx, fpCtx) {
   const t = targetInfo(step, ctx);
   // Only buttons/links/menuitems (or unlabeled surfaces) execute actions.
   // Clicking headings, tabs, or text labels to read/navigate should not prompt.
@@ -278,7 +375,7 @@ function evaluateClick(step, ctx) {
       detail: `${label}${t.app ? ` in ${t.app}` : ""}`,
       reason: `Permanent deletion or emptying Trash/Recycle Bin: "${label}"`,
       step,
-      ctx,
+      ctx: fpCtx,
     });
   }
 
@@ -295,7 +392,7 @@ function evaluateClick(step, ctx) {
       detail: `${label}${t.app ? ` in ${t.app}` : ""}`,
       reason: `Purchase or payment action: "${label}"`,
       step,
-      ctx,
+      ctx: fpCtx,
     });
   }
 
@@ -314,11 +411,31 @@ function evaluateClick(step, ctx) {
       detail: `${label}${t.app ? ` in ${t.app}` : ""}`,
       reason: `Sending a message, email, or post: "${label}"`,
       step,
-      ctx,
+      ctx: fpCtx,
     });
   }
 
   return allow();
+}
+
+function evaluateClick(step, ctx) {
+  // Classify both the hit-test result and the resolved element (plus match
+  // text if no resolved element), so a benign hit-test wrapper never hides a
+  // dangerous button label (and a shifted hit-test is still caught).
+  const hasHit = !!ctx.hit?.hit;
+  const hasElement = !!ctx.element;
+  if (!hasHit || (!hasElement && !step.match)) {
+    return evaluateSingleClick(step, ctx, ctx);
+  }
+  const hitVerdict = evaluateSingleClick(step, { ...ctx, element: null }, ctx);
+  const elSource = hasElement ? ctx.element : { r: "", t: step.match };
+  const elCtx = {
+    ...ctx,
+    hit: ctx.hit?.app ? { app: ctx.hit.app } : null,
+    element: elSource,
+  };
+  const elVerdict = evaluateSingleClick(step, elCtx, ctx);
+  return stricterVerdict(hitVerdict, elVerdict);
 }
 
 function evaluatePress(step, ctx) {
@@ -326,8 +443,11 @@ function evaluatePress(step, ctx) {
   const platform = ctx.platform || process.platform;
   const { mods, key } = normalizeChord(step.text, platform);
 
-  // Shift+Delete permanently deletes (skips Recycle Bin / Trash).
+  // Shift+Delete cuts a line in code editors; elsewhere it permanently deletes.
   if (key === "delete" && mods.has("shift") && !mods.has("alt")) {
+    if (isCodeEditorContext(t)) {
+      return allow("cut line in code editor");
+    }
     return confirmResult({
       kind: "delete",
       title: "Confirm permanent deletion",
@@ -414,6 +534,15 @@ function evaluatePress(step, ctx) {
       return allow("ctrl/cmd+enter outside composer");
     }
 
+    // Plain Enter in a terminal submits the current line; check terminal rules.
+    if (mods.size === 0 && isTerminalContext(t)) {
+      const pending = String(ctx.terminalLine || "").trim();
+      if (pending) {
+        return evaluateShellCommand(pending, step, ctx, 0);
+      }
+      return allow("empty terminal enter");
+    }
+
     // Plain Enter in a chat or mail composer (not search, not editor, not pure email body newline).
     if (mods.size === 0) {
       if (isSearchElement(t)) return allow("search submission");
@@ -447,6 +576,18 @@ function evaluateType(step, ctx) {
   const text = String(step.text || "");
   if (!/[\r\n]/.test(text)) return allow("plain text input");
   const t = targetInfo(step, ctx);
+  if (isTerminalContext(t)) {
+    const combined = `${ctx.terminalLine || ""}${text}`;
+    const parts = combined.split(/\r\n|\r|\n/);
+    // All elements before the last are complete submitted command lines.
+    let best = allow("safe terminal command");
+    for (let i = 0; i < parts.length - 1; i++) {
+      const line = parts[i].trim();
+      if (!line) continue;
+      best = stricterVerdict(best, evaluateShellCommand(line, step, ctx, 0));
+    }
+    return best;
+  }
   if (isSearchElement(t)) return allow("search input");
   if (isEditorOnly(t)) return allow("newline in editor");
   const inEmailBody =
@@ -503,6 +644,18 @@ function splitShellSegments(command) {
       i++;
       continue;
     }
+    if (ch === "&") {
+      const prev = cur.trimEnd().at(-1);
+      const next = command[i + 1];
+      // Preserve shell redirections like 2>&1, >&2, &>.
+      if (prev === ">" || next === ">") {
+        cur += ch;
+        continue;
+      }
+      if (cur.trim()) segments.push(cur.trim());
+      cur = "";
+      continue;
+    }
     if (ch === "|") {
       if (cur.trim()) segments.push(cur.trim());
       cur = "";
@@ -544,9 +697,209 @@ const SEND_SHELL_RE = [
   /\b(?:hooks\.slack\.com|discord(?:app)?\.com\/api\/webhooks|api\.telegram\.org|api\.sendgrid\.com|api\.resend\.com|api\.twilio\.com)\b/i,
 ];
 
-function evaluateTerminal(step, ctx) {
-  const cmd = String(step.text || "").trim();
-  if (!cmd) return allow();
+function stripOuterQuotes(raw) {
+  const s = String(raw || "").trim();
+  if (s.length >= 2) {
+    const q = s[0];
+    if ((q === '"' || q === "'") && s[s.length - 1] === q) {
+      const inner = s.slice(1, -1);
+      if (q === '"') return inner.replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+      return inner;
+    }
+  }
+  return s;
+}
+
+function decodePsEncoded(token) {
+  const clean = stripOuterQuotes(token).replace(/\s+/g, "");
+  if (!clean || !/^[A-Za-z0-9+/=]+$/.test(clean)) return "";
+  try {
+    const decoded = Buffer.from(clean, "base64").toString("utf16le").trim();
+    if (!decoded || /[\x00-\x08\x0e-\x1f]/.test(decoded)) return "";
+    return decoded;
+  } catch {
+    return "";
+  }
+}
+
+function readNextToken(str, start = 0) {
+  let i = start;
+  while (i < str.length && /\s/.test(str[i])) i++;
+  if (i >= str.length) return { token: "", end: i };
+  const q = str[i];
+  if (q === '"' || q === "'") {
+    let j = i + 1;
+    while (j < str.length) {
+      if (q === '"' && str[j] === "\\" && j + 1 < str.length) {
+        j += 2;
+        continue;
+      }
+      if (str[j] === q) break;
+      j++;
+    }
+    const token = str.slice(i, Math.min(str.length, j + 1));
+    return { token, end: Math.min(str.length, j + 1) };
+  }
+  let j = i;
+  while (j < str.length && !/\s/.test(str[j])) j++;
+  return { token: str.slice(i, j), end: j };
+}
+
+function unwrapPowerShellArgs(rest) {
+  const valueFlags =
+    /^-(?:executionpolicy|ep|windowstyle|w|outputformat|of|inputformat|if|version|v)$/i;
+  const encFlag =
+    /^-(?:encodedcommand|encod(?:ed?|edcomm?a?n?d?)?|enc|ec|en|e)$/i;
+  const cmdFlag = /^-(?:command|c|cmd)$/i;
+  let i = 0;
+  while (i < rest.length) {
+    const { token, end } = readNextToken(rest, i);
+    if (!token) break;
+    if (encFlag.test(token)) {
+      const next = readNextToken(rest, end);
+      return { encoded: next.token };
+    }
+    if (cmdFlag.test(token)) {
+      const inner = rest.slice(end).trim();
+      return { inner: stripOuterQuotes(inner) };
+    }
+    if (valueFlags.test(token)) {
+      i = readNextToken(rest, end).end;
+      continue;
+    }
+    if (token.startsWith("-")) {
+      i = end;
+      continue;
+    }
+    // Positional command without -Command.
+    return { inner: stripOuterQuotes(rest.slice(i).trim()) };
+  }
+  return null;
+}
+
+function unwrapCmdArgs(rest) {
+  const m =
+    /^(?:\s+\/(?:d|s|q|a|u|e:(?:on|off)|v:(?:on|off)|f:(?:on|off)|t:[0-9a-f]{2}))*\s+\/[ck]\s+([\s\S]+)$/i.exec(
+      " " + rest,
+    );
+  if (!m) return null;
+  return { inner: stripOuterQuotes(m[1].trim()) };
+}
+
+function unwrapPosixShellArgs(rest) {
+  let i = 0;
+  while (i < rest.length) {
+    const { token, end } = readNextToken(rest, i);
+    if (!token) break;
+    if (token === "--") break;
+    if (token === "-o" || token === "+o") {
+      i = readNextToken(rest, end).end;
+      continue;
+    }
+    if (/^-[a-z]*c[a-z]*$/i.test(token)) {
+      const next = readNextToken(rest, end);
+      if (next.token) return { inner: stripOuterQuotes(next.token) };
+      return null;
+    }
+    if (token.startsWith("-")) {
+      i = end;
+      continue;
+    }
+    break;
+  }
+  return null;
+}
+
+function unwrapXargsArgs(rest) {
+  const valueFlags =
+    /^(?:-[nPLIdaEs]|--(?:max-args|max-procs|max-lines|replace|delimiter|arg-file|eof|max-chars))$/;
+  let i = 0;
+  while (i < rest.length) {
+    const { token, end } = readNextToken(rest, i);
+    if (!token) break;
+    if (token === "--") {
+      i = end;
+      break;
+    }
+    if (valueFlags.test(token)) {
+      i = readNextToken(rest, end).end;
+      continue;
+    }
+    if (
+      /^-[nPLIdaEs].+/.test(token) ||
+      /^--(?:replace|delimiter|arg-file|eof|max-args|max-procs|max-lines|max-chars)=/.test(
+        token,
+      )
+    ) {
+      i = end;
+      continue;
+    }
+    if (token.startsWith("-")) {
+      i = end;
+      continue;
+    }
+    break;
+  }
+  const inner = rest.slice(i).trim();
+  return inner ? { inner } : null;
+}
+
+function unwrapShellWrapper(seg) {
+  const trimmed = seg.trim();
+  // Leading sudo [flags]
+  const sudoMatch = /^sudo\s+([\s\S]+)$/i.exec(trimmed);
+  if (sudoMatch) {
+    let i = 0;
+    const rest = sudoMatch[1];
+    while (i < rest.length) {
+      const { token, end } = readNextToken(rest, i);
+      if (!token) break;
+      if (token === "--") {
+        i = end;
+        break;
+      }
+      if (/^-[ugChpRT]$/.test(token)) {
+        i = readNextToken(rest, end).end;
+        continue;
+      }
+      if (token.startsWith("-")) {
+        i = end;
+        continue;
+      }
+      break;
+    }
+    const inner = rest.slice(i).trim();
+    if (inner) return { inner };
+  }
+  // Leading env [KEY=VAL ...]
+  const envMatch = /^env\s+(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*([\s\S]+)$/.exec(
+    trimmed,
+  );
+  if (envMatch && envMatch[1].trim() !== trimmed) {
+    return { inner: envMatch[1].trim() };
+  }
+  // cmd /c or cmd.exe /c
+  const cmdMatch = /^(?:cmd(?:\.exe)?)\s+([\s\S]+)$/i.exec(trimmed);
+  if (cmdMatch) return unwrapCmdArgs(cmdMatch[1]);
+  // powershell / pwsh -Command or -EncodedCommand
+  const psMatch = /^(?:(?:powershell|pwsh)(?:\.exe)?)\s+([\s\S]+)$/i.exec(
+    trimmed,
+  );
+  if (psMatch) return unwrapPowerShellArgs(psMatch[1]);
+  // POSIX shells: bash/sh/zsh/dash/fish/ash -c
+  const shMatch =
+    /^(?:(?:\/(?:usr\/)?bin\/)?(?:bash|sh|zsh|dash|fish|ash))\s+([\s\S]+)$/i.exec(
+      trimmed,
+    );
+  if (shMatch) return unwrapPosixShellArgs(shMatch[1]);
+  // xargs [flags] cmd
+  const xargsMatch = /^xargs\s+([\s\S]+)$/i.exec(trimmed);
+  if (xargsMatch) return unwrapXargsArgs(xargsMatch[1]);
+  return null;
+}
+
+function evaluateShellCommand(cmd, step, ctx, depth = 0) {
+  if (!cmd || depth > 6) return allow();
 
   // Moving to Trash / Recycle Bin via dedicated safe APIs is allowed.
   if (
@@ -569,6 +922,7 @@ function evaluateTerminal(step, ctx) {
     }
   }
 
+  let worst = allow();
   const segments = splitShellSegments(cmd);
   for (const seg of segments) {
     // Never let echo/Write-Output/grep mentioning "rm" trigger a false positive.
@@ -580,6 +934,46 @@ function evaluateTerminal(step, ctx) {
     ) {
       continue;
     }
+
+    const wrapped = unwrapShellWrapper(seg);
+    if (wrapped) {
+      if (wrapped.encoded != null) {
+        const decoded = decodePsEncoded(wrapped.encoded);
+        if (decoded) {
+          const innerVerdict = evaluateShellCommand(
+            decoded,
+            step,
+            ctx,
+            depth + 1,
+          );
+          if (innerVerdict.decision === "block") return innerVerdict;
+        }
+        const preview = decoded
+          ? `Encoded command decodes to: ${decoded.slice(0, 100)}`
+          : seg.slice(0, 120);
+        worst = stricterVerdict(
+          worst,
+          confirmResult({
+            kind: "other",
+            title: "Confirm encoded command",
+            detail: preview,
+            reason: `Encoded PowerShell command requires approval: "${preview}"`,
+            step,
+            ctx,
+          }),
+        );
+        continue;
+      }
+      if (wrapped.inner) {
+        worst = stricterVerdict(
+          worst,
+          evaluateShellCommand(wrapped.inner, step, ctx, depth + 1),
+        );
+        if (worst.decision === "block") return worst;
+        continue;
+      }
+    }
+
     for (const re of CATASTROPHIC_SHELL_RE) {
       if (re.test(seg)) {
         return blockResult({
@@ -594,31 +988,92 @@ function evaluateTerminal(step, ctx) {
     }
     for (const re of PERMANENT_DELETE_SHELL_RE) {
       if (re.test(seg)) {
-        return confirmResult({
-          kind: "delete",
-          title: "Confirm permanent deletion",
-          detail: seg.slice(0, 120),
-          reason: `Terminal command permanently deletes data: "${seg.slice(0, 120)}"`,
-          step,
-          ctx,
-        });
+        worst = stricterVerdict(
+          worst,
+          confirmResult({
+            kind: "delete",
+            title: "Confirm permanent deletion",
+            detail: seg.slice(0, 120),
+            reason: `Terminal command permanently deletes data: "${seg.slice(0, 120)}"`,
+            step,
+            ctx,
+          }),
+        );
       }
     }
     for (const re of SEND_SHELL_RE) {
       if (re.test(seg)) {
-        return confirmResult({
-          kind: "send",
-          title: "Confirm send / publish",
-          detail: seg.slice(0, 120),
-          reason: `Terminal command sends or publishes externally: "${seg.slice(0, 120)}"`,
-          step,
-          ctx,
-        });
+        worst = stricterVerdict(
+          worst,
+          confirmResult({
+            kind: "send",
+            title: "Confirm send / publish",
+            detail: seg.slice(0, 120),
+            reason: `Terminal command sends or publishes externally: "${seg.slice(0, 120)}"`,
+            step,
+            ctx,
+          }),
+        );
       }
     }
   }
 
-  return allow();
+  return worst;
+}
+
+function evaluateTerminal(step, ctx) {
+  const cmd = String(step.text || "").trim();
+  if (!cmd) return allow();
+  return evaluateShellCommand(cmd, step, ctx, 0);
+}
+
+class TerminalLineBuffer {
+  constructor() {
+    this.line = "";
+    this.scope = "";
+  }
+
+  _syncScope(scope) {
+    const key = String(scope || "").toLowerCase();
+    if (key && this.scope && key !== this.scope) {
+      this.line = "";
+    }
+    if (key) this.scope = key;
+  }
+
+  getLine(scope = "") {
+    this._syncScope(scope);
+    return this.line;
+  }
+
+  apply(step, isTerminal, scope = "") {
+    if (!step || !isTerminal) return;
+    this._syncScope(scope);
+    if (step.action === "type") {
+      const combined = this.line + String(step.text || "");
+      const parts = combined.split(/\r\n|\r|\n/);
+      this.line = parts[parts.length - 1];
+      return;
+    }
+    if (step.action === "press") {
+      const { mods, key } = normalizeChord(step.text);
+      if (key === "enter" && mods.size === 0) {
+        this.line = "";
+      } else if (key === "backspace" && mods.size === 0) {
+        this.line = this.line.slice(0, -1);
+      } else if (
+        key === "escape" ||
+        (mods.has("ctrl") && (key === "c" || key === "d" || key === "u"))
+      ) {
+        this.line = "";
+      }
+    }
+  }
+
+  reset() {
+    this.line = "";
+    this.scope = "";
+  }
 }
 
 function evaluateStep(step, ctx = {}) {
@@ -636,6 +1091,9 @@ function evaluateStep(step, ctx = {}) {
 function formatCancelMessage(verdict, by = "user") {
   const kind = verdict?.kind || "action";
   const detail = verdict?.detail ? ` (${verdict.detail})` : "";
+  if (by === "read-failed") {
+    return `Cancelled: could not re-read fresh UI state to verify the approved ${kind} action${detail}. Inspect the screen again before acting.`;
+  }
   if (by === "target-changed") {
     return `Cancelled: the target changed before the approved ${kind} action${detail} could run. Inspect the screen again before acting.`;
   }
@@ -662,12 +1120,14 @@ class ConfirmManager {
     sendUi = () => {},
     isUiAvailable = () => true,
     onState = () => {},
+    onPendingChange = () => {},
     log = () => {},
   } = {}) {
     this.clock = clock;
     this.sendUi = sendUi;
     this.isUiAvailable = isUiAvailable;
     this.onState = onState;
+    this.onPendingChange = onPendingChange;
     this.log = log;
     this.pending = new Map();
     this.nextId = 1;
@@ -710,16 +1170,22 @@ class ConfirmManager {
             this.clock.clearTimeout(entry.timer);
             entry.timer = null;
           }
-          this.pending.delete(id);
+          const had = this.pending.delete(id);
           try {
             this.sendUi("confirmClear", id);
           } catch {}
-          if (this.pending.size === 0) this.onState("working");
+          if (had && this.pending.size === 0) {
+            this.onPendingChange(0);
+            // Do not overwrite paused/idle state when aborting a confirmation.
+            if (allowed || by === "user") this.onState("working");
+          }
           this.log("confirm-resolved", { id, kind: payload.kind, allowed, by });
           resolve({ allowed, by });
         },
       };
+      const wasEmpty = this.pending.size === 0;
       this.pending.set(id, entry);
+      if (wasEmpty) this.onPendingChange(this.pending.size);
       this.onState("confirming");
       try {
         this.sendUi("confirm", payload);
@@ -761,4 +1227,7 @@ module.exports = {
   formatCancelMessage,
   ConfirmManager,
   splitShellSegments,
+  needsFreshUiTree,
+  isTerminalTarget,
+  TerminalLineBuffer,
 };

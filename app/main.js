@@ -86,12 +86,8 @@ const {
   alignWindowsPointer,
   createSyntheticInputTracker,
 } = require("./input-guard");
-const {
-  evaluateStep,
-  targetFingerprint,
-  formatCancelMessage,
-  ConfirmManager,
-} = require("./safeguards");
+const { ConfirmManager } = require("./safeguards");
+const { createActionGate } = require("./action-gate");
 const { TakeoverController, TAKEOVER_MESSAGE } = require("./takeover");
 const { language, translate } = require("./i18n");
 let locale = "en";
@@ -271,7 +267,12 @@ const confirms = new ConfirmManager({
   sendUi: (name, data) => ui(name, data),
   isUiAvailable: () =>
     !!bar && !bar.isDestroyed() && !bar.webContents.isCrashed?.(),
-  onState: (state) => setSessionState(state),
+  onState: (state) => {
+    if (!takeover.paused) setSessionState(state);
+  },
+  onPendingChange: (count) => {
+    live?.holdDeadline?.(count > 0);
+  },
   log: logEvent,
 });
 const takeover = new TakeoverController({
@@ -289,6 +290,12 @@ const takeover = new TakeoverController({
   },
   onResume: () => {
     if (!live || typeof live.setPaused !== "function") return;
+    if (live.turn || live.working?.()) {
+      busy = true;
+      ui("busy", true);
+      setSessionState("working");
+      return;
+    }
     busy = true;
     ui("busy", true);
     setSessionState("working");
@@ -296,6 +303,12 @@ const takeover = new TakeoverController({
     Promise.resolve(live.setPaused(false)).then(
       (resumed) => {
         if (!resumed) {
+          if (live?.turn || live?.working?.()) {
+            busy = true;
+            ui("busy", true);
+            setSessionState("working");
+            return;
+          }
           busy = false;
           ui("busy", false);
           setSessionState("idle");
@@ -304,8 +317,10 @@ const takeover = new TakeoverController({
       (err) => stop(err?.message || "Could not resume task."),
     );
   },
-  onCancel: () => {
-    setSessionState("idle");
+  onCancel: (reason) => {
+    if (reason !== "new-request" && !live?.turn && !busy) {
+      setSessionState("idle");
+    }
   },
 });
 function handleTakeover(current = null) {
@@ -334,105 +349,39 @@ function activeTitleHint() {
     return driver.activeTitle() || "";
   return lastUiTree?.window || "";
 }
-async function resolveSafeguardTarget(s, bounds, current, localOnly) {
-  let element = null;
-  let point = null;
-  if (s.match && (s.action === "click" || s.action === "double_click")) {
-    element = resolveTargetByText(lastUiTree, s.match);
-    if (element) {
-      s.x = element.x;
-      s.y = element.y;
-      s.target = element.id;
-    }
-  }
-  if (
-    !element &&
-    s.target != null &&
-    (s.action === "click" || s.action === "double_click")
-  ) {
-    element = resolveTarget(lastUiTree, s.target);
-    if (element) {
-      s.x = element.x;
-      s.y = element.y;
-    }
-  }
-  let hit = null;
-  if (s.action === "click" || s.action === "double_click") {
-    point = s.x != null && s.y != null ? toScreenPoint(bounds, s) : current;
-    if (!localOnly && (mac || process.platform === "win32") && point) {
-      hit = mac
-        ? await hitTestUi(bounds, point)
-        : await hitTestWinUi(bounds, point);
-    }
-  }
-  return {
-    point,
-    hit,
-    ctx: {
-      hit,
-      element,
-      tree: lastUiTree,
-      activeApp: activeAppHint(),
-      activeTitle: activeTitleHint(),
-      platform: process.platform,
-    },
-  };
-}
-async function gateStep(s, bounds, current, token, localOnly) {
-  const { hit, ctx, point } = await resolveSafeguardTarget(
-    s,
-    bounds,
-    current,
-    localOnly,
-  );
-  if (token !== epoch) throw Error("Cancelled");
-  const verdict = evaluateStep(s, ctx);
-  if (verdict.decision === "allow") return { allowed: true, hit };
-  if (verdict.decision === "block") {
-    logEvent("safeguard-block", {
-      action: s.action,
-      kind: verdict.kind,
-      reason: verdict.reason,
-    });
-    return { allowed: false, message: verdict.reason, hit };
-  }
-  logEvent("safeguard-confirm", {
-    action: s.action,
-    kind: verdict.kind,
-    title: verdict.title,
-    requiresApproval: verdict.requiresApproval,
-  });
-  const outcome = await confirms.request(verdict);
-  if (!outcome.allowed) {
-    return {
-      allowed: false,
-      message: formatCancelMessage(verdict, outcome.by),
-      hit,
-    };
-  }
-  if (token !== epoch) throw Error("Cancelled");
-  if (takeover.paused) {
-    return {
-      allowed: false,
-      message: formatCancelMessage(verdict, "takeover"),
-      hit,
-    };
-  }
-  // Re-verify the target did not shift while waiting for user approval.
-  const fresh = await resolveSafeguardTarget(s, bounds, current, localOnly);
-  if (targetFingerprint(s, fresh.ctx) !== verdict.targetFingerprint) {
-    logEvent("safeguard-target-changed", {
-      action: s.action,
-      kind: verdict.kind,
-    });
-    return {
-      allowed: false,
-      message: formatCancelMessage(verdict, "target-changed"),
-      hit: fresh.hit,
-    };
-  }
-  return { allowed: true, hit: fresh.hit, point };
-}
+const actionGate = createActionGate({
+  platform: process.platform,
+  getTree: () => lastUiTree,
+  setTree: (tree) => {
+    lastUiTree = tree;
+    lastUiTreeAt = Date.now();
+  },
+  readTree: (bounds) =>
+    mac
+      ? readUiTree(bounds)
+      : process.platform === "win32"
+        ? readWinUiTree(bounds)
+        : Promise.resolve(null),
+  hitTest: (bounds, point) =>
+    mac ? hitTestUi(bounds, point) : hitTestWinUi(bounds, point),
+  getActiveApp: activeAppHint,
+  getActiveTitle: activeTitleHint,
+  getCursor: async () => cursor(),
+  getBarBounds: () => (bar && !bar.isDestroyed() ? bar.getBounds() : null),
+  isBarFocused: () => !!bar && !bar.isDestroyed() && bar.isFocused(),
+  isTyping: () => syntheticInput.isUserTyping(driver.typing),
+  isPointerDown: () => !!driver.pointerDown?.(),
+  releaseFocus: () => release(),
+  requestConfirm: (verdict) => confirms.request(verdict),
+  cancelConfirms: (reason) => confirms.cancelAll(reason),
+  isPaused: () => takeover.paused,
+  onTakeover: (pt) => handleTakeover(pt),
+  getSupportsFreshUi: () =>
+    mac
+      ? systemPreferences.isTrustedAccessibilityClient(false)
+      : process.platform === "win32",
+  log: logEvent,
+});
 ipcMain.on("confirm", (_, id, choice) => confirms.handleResponse(id, choice));
 const status = (text) => ui("status", text);
 const primary = () => screen.getPrimaryDisplay();
@@ -672,6 +621,7 @@ function showCaption(text, phase = "working") {
 function stop(message = "") {
   takeover.cancel("stop");
   confirms.cancelAll("stop");
+  actionGate.resetTerminal();
   syntheticInput.reset();
   shortcuts.reset();
   clearTimeout(idleTimer);
@@ -958,12 +908,16 @@ async function runAct(steps, localOnly = false) {
       throw takeoverError();
     return current;
   };
-  for (const s of validate(steps)) {
-    const a = s.action;
-    if (token !== epoch) throw Error("Cancelled");
-    const pointerInput = a.includes("click") || a === "scroll";
-    let observed;
-    if (
+  await actionGate.runBatch(validate(steps), {
+    bounds,
+    localOnly,
+    isTokenValid: () => token === epoch,
+    getLast: () => last,
+    setLast: (pt) => {
+      if (pt) last = pt;
+    },
+    check,
+    shouldCheck: (s) =>
       ![
         ...overlayActions,
         "clear",
@@ -974,477 +928,479 @@ async function runAct(steps, localOnly = false) {
         "wait",
         "ui_tree",
         "zoom_inspect",
-      ].includes(a)
-    )
-      observed = await check();
-    // Deterministic pre-action safeguard gate (covers clicks via hit-test,
-    // chords, chat newlines, and terminal commands; never bypassed by Full Access).
-    const gate = await gateStep(s, bounds, observed || last, token, localOnly);
-    if (!gate.allowed) {
-      notes.push(gate.message);
-      continue;
-    }
-    const preHit = gate.hit || null;
-    status(a.replaceAll("_", " ") + "…");
-    if (
-      !overlayActions.includes(a) &&
-      a !== "clear" &&
-      a !== "wait" &&
-      a !== "ui_tree" &&
-      a !== "zoom_inspect"
-    )
-      showCaption(summarizeStep(s), "working");
-    if (a === "terminal") {
-      const out = await runTerminal(s.text, {
-        cwd: s.cwd || undefined,
-        timeoutMs: s.timeoutMs,
-        fullAccess: isFullAccess(config),
-        log: logEvent,
-      });
-      notes.push(out);
-      continue;
-    }
-    if (a === "say") {
-      const msg = String(s.text || "")
-        .trim()
-        .slice(0, 400);
-      if (msg) {
-        showCaption(msg, "speaking");
-        logEvent("say", msg);
-        notes.push(`Displayed non-blocking status: "${msg}"`);
+      ].includes(s.action),
+    notes,
+    runStep: async (s, gate, observed) => {
+      const a = s.action;
+      const pointerInput = a.includes("click") || a === "scroll";
+      const preHit = gate.hit || null;
+      status(a.replaceAll("_", " ") + "…");
+      if (
+        !overlayActions.includes(a) &&
+        a !== "clear" &&
+        a !== "wait" &&
+        a !== "ui_tree" &&
+        a !== "zoom_inspect"
+      )
+        showCaption(summarizeStep(s), "working");
+      if (a === "terminal") {
+        const out = await runTerminal(s.text, {
+          cwd: s.cwd || undefined,
+          timeoutMs: s.timeoutMs,
+          fullAccess: isFullAccess(config),
+          log: logEvent,
+        });
+        notes.push(out);
+        return true;
       }
-      continue;
-    }
-    if (overlayActions.includes(a)) {
-      mark(s);
-      continue;
-    }
-    if (a === "clear") {
-      clearOverlay(s.id);
-      continue;
-    }
-    if (a === "zoom_inspect") {
-      const data = await media("zoom", s);
-      const prefix = "data:image/jpeg;base64,";
-      if (data?.startsWith(prefix)) {
-        pendingZoomImage = data.slice(prefix.length);
-        notes.push(
-          `Zoomed closeup for x=${s.x}..${s.x + s.w}, y=${s.y}..${s.y + s.h} (grid labels are exact global 0-1000 screen coordinates).`,
-        );
-      } else {
-        notes.push("Zoom capture unavailable.");
-      }
-      continue;
-    }
-    if (a === "copy_region") {
-      const data = await media("crop", s);
-      await check();
-      const prefix = "data:image/png;base64,";
-      if (!data.startsWith(prefix)) throw Error("Expected a PNG screenshot");
-      const image = new Blob(
-        [Buffer.from(data.slice(prefix.length), "base64")],
-        {
-          type: "image/png",
-        },
-      );
-      await clipboard.write([new ClipboardItem({ "image/png": image })]);
-      result = localOnly ? tr("Screenshot copied") : "Screenshot copied";
-      continue;
-    }
-    if (a === "record") {
-      const data = await media("record", s.seconds);
-      if (token !== epoch) return;
-      const file = path.join(
-        app.getPath("videos"),
-        "Opensky-" + Date.now() + ".webm",
-      );
-      await fs.promises.writeFile(file, Buffer.from(data));
-      result = "Saved " + file;
-      continue;
-    }
-    if (a === "open") {
-      const opened = await openProgram(s.text, s.app);
-      if (opened) result = opened;
-      if (!localOnly) await delay(300);
-      continue;
-    }
-    if (a === "wait") {
-      await delay(Math.min(2000, Math.round((s.seconds || 0.4) * 1000)));
-      continue;
-    }
-    if (mac && !systemPreferences.isTrustedAccessibilityClient(false))
-      throw Error("Allow Accessibility in Settings to control apps.");
-    if (a === "window") {
-      if (mac) {
-        try {
-          result = await runMacWindow(s, primary().workArea);
-        } catch {
-          result = "Could not resize front window.";
+      if (a === "say") {
+        const msg = String(s.text || "")
+          .trim()
+          .slice(0, 400);
+        if (msg) {
+          showCaption(msg, "speaking");
+          logEvent("say", msg);
+          notes.push(`Displayed non-blocking status: "${msg}"`);
         }
-      } else if (process.platform === "win32") {
-        result = await runWinWindow(s, primary().workArea);
-      } else {
-        result = "Window tiling is supported on macOS and Windows.";
+        return true;
       }
-      if (!localOnly) await delay(80);
-      continue;
-    }
-    if (a === "ui_tree") {
-      if (mac) {
-        const tree = await readUiTree(primary().bounds, s.app || "");
-        if (tree) {
-          lastUiTree = tree;
-          lastUiTreeAt = Date.now();
-          result = formatUiContext(tree, actionHistory);
+      if (overlayActions.includes(a)) {
+        mark(s);
+        return true;
+      }
+      if (a === "clear") {
+        clearOverlay(s.id);
+        return true;
+      }
+      if (a === "zoom_inspect") {
+        const data = await media("zoom", s);
+        const prefix = "data:image/jpeg;base64,";
+        if (data?.startsWith(prefix)) {
+          pendingZoomImage = data.slice(prefix.length);
+          notes.push(
+            `Zoomed closeup for x=${s.x}..${s.x + s.w}, y=${s.y}..${s.y + s.h} (grid labels are exact global 0-1000 screen coordinates).`,
+          );
         } else {
-          result = "No UI elements detected.";
+          notes.push("Zoom capture unavailable.");
         }
-      } else if (process.platform === "win32") {
-        const tree = await readWinUiTree(primary().bounds, s.app || "");
-        if (tree) {
-          lastUiTree = tree;
-          lastUiTreeAt = Date.now();
-          result = formatUiContext(tree, actionHistory);
-        } else {
-          result = "No UI elements detected.";
-        }
-      } else {
-        result = "UI tree inspection is supported on macOS and Windows.";
+        return true;
       }
-      continue;
-    }
-    if (a === "drag" || a === "drag_path") {
-      const rawPoints =
-        a === "drag"
-          ? [
-              { x: s.x, y: s.y },
-              { x: s.x2, y: s.y2 },
-            ]
-          : s.points;
-      const basePts = rawPoints.map((pt) => toScreenPoint(bounds, pt));
-      const pts = a === "drag_path" ? catmullRomPoints(basePts, 6) : basePts;
-      const button = s.button === "right" ? "right" : "left";
-      const mapPoint = (pt) =>
-        mac || driver.hypr ? pt : screen.dipToScreenPoint(pt);
-      const p0 = pts[0];
-      const moveFrames = config.slow ? 18 : 10;
-      const startPt = useWinBg ? virtualPt : last;
-      for (const pt of interpolateDrag(startPt, p0, moveFrames)) {
+      if (a === "copy_region") {
+        const data = await media("crop", s);
         await check();
-        if (!localOnly) showAiCursor(bounds, pt, { label: "Opensky" });
-        if (useWinBg) {
-          virtualPt = pt;
-          driver.bgMove?.(mapPoint(pt));
-        } else {
-          last = pt;
-          await driver.move(mapPoint(pt));
-        }
-        await delay(config.slow ? 10 : 6);
+        const prefix = "data:image/png;base64,";
+        if (!data.startsWith(prefix)) throw Error("Expected a PNG screenshot");
+        const image = new Blob(
+          [Buffer.from(data.slice(prefix.length), "base64")],
+          {
+            type: "image/png",
+          },
+        );
+        await clipboard.write([new ClipboardItem({ "image/png": image })]);
+        result = localOnly ? tr("Screenshot copied") : "Screenshot copied";
+        return true;
       }
-      if (!useWinBg && visibility.park(last)) await delay(30);
-      await check();
-      const sendDown = (pt, mask) =>
-        useWinBg
-          ? driver.bgMouseDown(mapPoint(pt), button)
-          : driver.mouseDown(mapPoint(pt), button, mask);
-      const sendDrag = (pt, mask) =>
-        useWinBg
-          ? driver.bgMouseDrag(mapPoint(pt), button)
-          : driver.mouseDrag(mapPoint(pt), button, mask);
-      const sendUp = (pt, mask) =>
-        useWinBg
-          ? driver.bgMouseUp(mapPoint(pt), button)
-          : driver.mouseUp(mapPoint(pt), button, mask);
-      if (useWinBg || (driver.holdModifiers && driver.mouseDown)) {
-        const savedPhysical =
-          !useWinBg && vCursor ? driver.getCursorPos?.() : null;
-        const execDrag = async (mask = 0) => {
-          let dragPt = p0;
-          if (!useWinBg) last = p0;
-          if (!localOnly)
-            showAiCursor(bounds, dragPt, {
-              dragging: true,
-              trailReset: true,
-              label: "Dragging",
-            });
-          sendDown(dragPt, mask);
+      if (a === "record") {
+        const data = await media("record", s.seconds);
+        if (token !== epoch) return false;
+        const file = path.join(
+          app.getPath("videos"),
+          "Opensky-" + Date.now() + ".webm",
+        );
+        await fs.promises.writeFile(file, Buffer.from(data));
+        result = "Saved " + file;
+        return true;
+      }
+      if (a === "open") {
+        const opened = await openProgram(s.text, s.app);
+        if (opened) result = opened;
+        if (!localOnly) await delay(300);
+        return true;
+      }
+      if (a === "wait") {
+        await delay(Math.min(2000, Math.round((s.seconds || 0.4) * 1000)));
+        return true;
+      }
+      if (mac && !systemPreferences.isTrustedAccessibilityClient(false))
+        throw Error("Allow Accessibility in Settings to control apps.");
+      if (a === "window") {
+        if (mac) {
           try {
-            await delay(14);
-            for (let k = 1; k < pts.length; k++) {
-              const from = pts[k - 1];
-              const to = pts[k];
-              const dist = Math.hypot(to.x - from.x, to.y - from.y);
-              const segFrames =
-                a === "drag"
-                  ? s.frames ||
-                    (config.slow
-                      ? 38
-                      : Math.max(16, Math.min(48, Math.ceil(dist / 10))))
-                  : Math.max(2, Math.min(6, Math.ceil(dist / 14)));
-              for (const pt of interpolateDrag(from, to, segFrames)) {
-                await check();
-                dragPt = pt;
-                if (!localOnly)
-                  showAiCursor(bounds, dragPt, {
-                    dragging: true,
-                    label: "Dragging",
-                  });
-                if (useWinBg) virtualPt = pt;
-                else last = pt;
-                sendDrag(dragPt, mask);
-                await delay(config.slow ? 11 : 7);
+            result = await runMacWindow(s, primary().workArea);
+          } catch {
+            result = "Could not resize front window.";
+          }
+        } else if (process.platform === "win32") {
+          result = await runWinWindow(s, primary().workArea);
+        } else {
+          result = "Window tiling is supported on macOS and Windows.";
+        }
+        if (!localOnly) await delay(80);
+        return true;
+      }
+      if (a === "ui_tree") {
+        if (mac) {
+          const tree = await readUiTree(primary().bounds, s.app || "");
+          if (tree) {
+            lastUiTree = tree;
+            lastUiTreeAt = Date.now();
+            result = formatUiContext(tree, actionHistory);
+          } else {
+            result = "No UI elements detected.";
+          }
+        } else if (process.platform === "win32") {
+          const tree = await readWinUiTree(primary().bounds, s.app || "");
+          if (tree) {
+            lastUiTree = tree;
+            lastUiTreeAt = Date.now();
+            result = formatUiContext(tree, actionHistory);
+          } else {
+            result = "No UI elements detected.";
+          }
+        } else {
+          result = "UI tree inspection is supported on macOS and Windows.";
+        }
+        return true;
+      }
+      if (a === "drag" || a === "drag_path") {
+        const rawPoints =
+          a === "drag"
+            ? [
+                { x: s.x, y: s.y },
+                { x: s.x2, y: s.y2 },
+              ]
+            : s.points;
+        const basePts = rawPoints.map((pt) => toScreenPoint(bounds, pt));
+        const pts = a === "drag_path" ? catmullRomPoints(basePts, 6) : basePts;
+        const button = s.button === "right" ? "right" : "left";
+        const mapPoint = (pt) =>
+          mac || driver.hypr ? pt : screen.dipToScreenPoint(pt);
+        const p0 = pts[0];
+        const moveFrames = config.slow ? 18 : 10;
+        const startPt = useWinBg ? virtualPt : last;
+        for (const pt of interpolateDrag(startPt, p0, moveFrames)) {
+          await check();
+          if (!localOnly) showAiCursor(bounds, pt, { label: "Opensky" });
+          if (useWinBg) {
+            virtualPt = pt;
+            driver.bgMove?.(mapPoint(pt));
+          } else {
+            last = pt;
+            await driver.move(mapPoint(pt));
+          }
+          await delay(config.slow ? 10 : 6);
+        }
+        if (!useWinBg && visibility.park(last)) await delay(30);
+        await check();
+        const sendDown = (pt, mask) =>
+          useWinBg
+            ? driver.bgMouseDown(mapPoint(pt), button)
+            : driver.mouseDown(mapPoint(pt), button, mask);
+        const sendDrag = (pt, mask) =>
+          useWinBg
+            ? driver.bgMouseDrag(mapPoint(pt), button)
+            : driver.mouseDrag(mapPoint(pt), button, mask);
+        const sendUp = (pt, mask) =>
+          useWinBg
+            ? driver.bgMouseUp(mapPoint(pt), button)
+            : driver.mouseUp(mapPoint(pt), button, mask);
+        if (useWinBg || (driver.holdModifiers && driver.mouseDown)) {
+          const savedPhysical =
+            !useWinBg && vCursor ? driver.getCursorPos?.() : null;
+          const execDrag = async (mask = 0) => {
+            let dragPt = p0;
+            if (!useWinBg) last = p0;
+            if (!localOnly)
+              showAiCursor(bounds, dragPt, {
+                dragging: true,
+                trailReset: true,
+                label: "Dragging",
+              });
+            sendDown(dragPt, mask);
+            try {
+              await delay(14);
+              for (let k = 1; k < pts.length; k++) {
+                const from = pts[k - 1];
+                const to = pts[k];
+                const dist = Math.hypot(to.x - from.x, to.y - from.y);
+                const segFrames =
+                  a === "drag"
+                    ? s.frames ||
+                      (config.slow
+                        ? 38
+                        : Math.max(16, Math.min(48, Math.ceil(dist / 10))))
+                    : Math.max(2, Math.min(6, Math.ceil(dist / 14)));
+                for (const pt of interpolateDrag(from, to, segFrames)) {
+                  await check();
+                  dragPt = pt;
+                  if (!localOnly)
+                    showAiCursor(bounds, dragPt, {
+                      dragging: true,
+                      label: "Dragging",
+                    });
+                  if (useWinBg) virtualPt = pt;
+                  else last = pt;
+                  sendDrag(dragPt, mask);
+                  await delay(config.slow ? 11 : 7);
+                }
+              }
+            } finally {
+              sendUp(dragPt, mask);
+              if (!localOnly)
+                showAiCursor(bounds, dragPt, { label: "Opensky" });
+              if (savedPhysical) {
+                try {
+                  driver.move(savedPhysical);
+                } catch {}
               }
             }
-          } finally {
-            sendUp(dragPt, mask);
-            if (!localOnly) showAiCursor(bounds, dragPt, { label: "Opensky" });
-            if (savedPhysical) {
-              try {
-                driver.move(savedPhysical);
-              } catch {}
-            }
+          };
+          if (useWinBg) await execDrag(0);
+          else {
+            await syntheticInput.withModifier(() =>
+              driver.holdModifiers(s.modifiers || [], execDrag),
+            );
+            if (savedPhysical) last = await cursor();
           }
-        };
-        if (useWinBg) await execDrag(0);
-        else {
-          await syntheticInput.withModifier(() =>
-            driver.holdModifiers(s.modifiers || [], execDrag),
+        }
+        if (!localOnly) await delay(config.slow ? 140 : 25);
+        return true;
+      }
+      if (s.match && (a === "move" || pointerInput)) {
+        const matched = resolveTargetByText(lastUiTree, s.match);
+        if (matched) {
+          s.x = matched.x;
+          s.y = matched.y;
+          s.target = matched.id;
+        } else if (s.target == null && (s.x == null || s.y == null)) {
+          notes.push(
+            `No visible UI element matched "${s.match}". Call ui_tree, scroll to reveal it, or highlight with confirm-target and ask the user.`,
           );
-          if (savedPhysical) last = await cursor();
+          return false;
         }
       }
-      if (!localOnly) await delay(config.slow ? 140 : 25);
-      continue;
-    }
-    if (s.match && (a === "move" || pointerInput)) {
-      const matched = resolveTargetByText(lastUiTree, s.match);
-      if (matched) {
-        s.x = matched.x;
-        s.y = matched.y;
-        s.target = matched.id;
-      } else if (s.target == null && (s.x == null || s.y == null)) {
-        notes.push(
-          `No visible UI element matched "${s.match}". Call ui_tree, scroll to reveal it, or highlight with confirm-target and ask the user.`,
-        );
-        continue;
-      }
-    }
-    if (s.target != null && (a === "move" || pointerInput)) {
-      const resolved = resolveTarget(lastUiTree, s.target);
-      if (resolved) {
-        s.x = resolved.x;
-        s.y = resolved.y;
-      } else if (s.x == null || s.y == null) {
-        notes.push(
-          `Target #${s.target} not found in current UI elements. Do NOT guess a random coordinate — call ui_tree, zoom_inspect, or highlight your best candidate with a yellow box/circle (id:'confirm-target') and ask the user to confirm.`,
-        );
-        continue;
-      }
-    }
-    let targetPt = useWinBg ? virtualPt : last;
-    if (s.x != null && (a === "move" || pointerInput)) {
-      const p = toScreenPoint(bounds, s);
-      const start = useWinBg ? virtualPt : last;
-      const frames = config.slow ? 16 : useVirtualCursor() ? 10 : 1;
-      for (const pt of interpolateDrag(start, p, frames)) {
-        await check();
-        targetPt = pt;
-        if (!localOnly) showAiCursor(bounds, pt, { label: "Opensky" });
-        if (useWinBg) {
-          virtualPt = pt;
-          driver.bgMove?.(
-            mac || driver.hypr ? pt : screen.dipToScreenPoint(pt),
+      if (s.target != null && (a === "move" || pointerInput)) {
+        const resolved = resolveTarget(lastUiTree, s.target);
+        if (resolved) {
+          s.x = resolved.x;
+          s.y = resolved.y;
+        } else if (s.x == null || s.y == null) {
+          notes.push(
+            `Target #${s.target} not found in current UI elements. Do NOT guess a random coordinate — call ui_tree, zoom_inspect, or highlight your best candidate with a yellow box/circle (id:'confirm-target') and ask the user to confirm.`,
           );
-        } else {
-          last = pt;
-          await driver.move(
-            mac || driver.hypr ? pt : screen.dipToScreenPoint(pt),
-          );
+          return false;
         }
-        if (frames > 1) await delay(config.slow ? 11 : 6);
       }
-      if (frames === 1 && !a.includes("click")) await delay(25);
-      if (a.includes("click")) await delay(16);
-      if (
-        !useWinBg &&
-        (a.includes("click") ||
-          (a === "scroll" && process.platform === "win32"))
-      )
-        observed = await check();
-    }
-    if (pointerInput && !useWinBg) {
-      const moved = !localOnly
-        ? visibility.dodge(last, primary().workArea)
-        : visibility.park(last);
-      if (moved) {
-        await delay(35);
-        observed = await check();
-      }
-      if (process.platform === "win32")
-        alignWindowsPointer(last, observed, screen, driver.move, mode);
-    }
-    if (a.includes("click")) {
-      let hit = null;
-      typeBlocked = false;
-      if (!localOnly && (mac || process.platform === "win32")) {
-        hit =
-          preHit ||
-          (mac
-            ? await hitTestUi(bounds, targetPt)
-            : await hitTestWinUi(bounds, targetPt));
-        lastClickHit = hit;
-        const note = formatHitNote(s, hit);
-        if (note) notes.push(note);
-        if (
-          s.target == null &&
-          hit?.hit &&
-          ["statictext", "group", "image"].includes(hit.hit.r) &&
-          lastUiTree?.elements?.length
-        ) {
-          const inputs = lastUiTree.elements
-            .map((e, i) => ({ e, id: i + 1 }))
-            .filter(({ e }) =>
-              ["textarea", "input", "search", "combobox"].includes(e.r),
-            )
-            .slice(0, 4)
-            .map(({ e, id }) => `#${id} ${e.r} "${e.t}" (${e.x},${e.y})`);
-          if (inputs.length) {
-            notes.push(
-              `Tip: click(${s.x},${s.y}) hit ${hit.hit.r} instead of an input. Visible text inputs: ${inputs.join(" | ")}. Use target:<id> instead of guessing.`,
+      let targetPt = useWinBg ? virtualPt : last;
+      if (s.x != null && (a === "move" || pointerInput)) {
+        const p = toScreenPoint(bounds, s);
+        const start = useWinBg ? virtualPt : last;
+        const frames = config.slow ? 16 : useVirtualCursor() ? 10 : 1;
+        for (const pt of interpolateDrag(start, p, frames)) {
+          await check();
+          targetPt = pt;
+          if (!localOnly) showAiCursor(bounds, pt, { label: "Opensky" });
+          if (useWinBg) {
+            virtualPt = pt;
+            driver.bgMove?.(
+              mac || driver.hypr ? pt : screen.dipToScreenPoint(pt),
+            );
+          } else {
+            last = pt;
+            await driver.move(
+              mac || driver.hypr ? pt : screen.dipToScreenPoint(pt),
             );
           }
+          if (frames > 1) await delay(config.slow ? 11 : 6);
         }
+        if (frames === 1 && !a.includes("click")) await delay(25);
+        if (a.includes("click")) await delay(16);
+        if (
+          !useWinBg &&
+          (a.includes("click") ||
+            (a === "scroll" && process.platform === "win32"))
+        )
+          observed = await check();
       }
-      if (!localOnly && bounds.width && bounds.height) {
-        const nx = Math.max(
-          0,
-          Math.min(
-            1000,
-            Math.round(((targetPt.x - bounds.x) * 1000) / bounds.width),
-          ),
-        );
-        const ny = Math.max(
-          0,
-          Math.min(
-            1000,
-            Math.round(((targetPt.y - bounds.y) * 1000) / bounds.height),
-          ),
-        );
-        mark({
-          action: "circle",
-          id: "aim-ring",
-          x: nx,
-          y: ny,
-          r: 22,
-          color: "#38bdf8",
-          strokeWidth: 4,
-          ttl: 950,
-        });
+      if (pointerInput && !useWinBg) {
+        const moved = !localOnly
+          ? visibility.dodge(last, primary().workArea)
+          : visibility.park(last);
+        if (moved) {
+          await delay(35);
+          observed = await check();
+        }
+        if (process.platform === "win32")
+          alignWindowsPointer(last, observed, screen, driver.move, mode);
       }
-      if (!localOnly)
-        showAiCursor(bounds, targetPt, { clicking: true, label: "Opensky" });
-      if (useWinBg) {
-        const phys = screen.dipToScreenPoint(targetPt);
-        driver.bgClick(
-          phys,
-          a === "right_click" ? "right" : "left",
-          a === "double_click" ? 2 : 1,
-        );
-      } else {
-        await driver.click(
-          last,
-          a === "right_click" ? "right" : "left",
-          a === "double_click" ? 2 : 1,
-        );
-      }
-      await delay(45);
-    }
-    if (a === "scroll") {
-      // Scroll directly where the pointer already is (sidebars, lists, editors,
-      // split panes) unless Gemini passed an explicit x,y or target.
-      await driver.scroll(s.dy);
-    }
-    if (a === "press") {
-      if (
-        typeBlocked &&
-        /^(?:enter|return)$/i.test(String(s.text || "").trim())
-      ) {
-        notes.push(
-          "Skipped Enter because the preceding type action was blocked by the focus guard.",
-        );
+      if (a.includes("click")) {
+        let hit = null;
         typeBlocked = false;
-        continue;
-      }
-      typeBlocked = false;
-      const times = s.repeat || 1;
-      // Otherwise our global stop shortcut intercepts Escape before it
-      // reaches the active app (e.g. leaving a text box in Excalidraw).
-      const sendEscape =
-        s.text.trim().toLowerCase() === "escape" &&
-        globalShortcut.isRegistered("Escape");
-      if (sendEscape) globalShortcut.unregister("Escape");
-      try {
-        for (let r = 0; r < times; r++) {
-          if (token !== epoch) throw Error("Cancelled");
-          try {
-            await syntheticInput.withKey(() => driver.press(s.text));
-          } catch (e) {
-            if (/Unsupported shortcut/.test(e.message)) {
-              result = `Unsupported shortcut "${s.text}". Use primary, shift, ctrl, alt, enter, tab, escape, space, up/down/left/right, or a-z/0-9.`;
-              break;
+        if (!localOnly && (mac || process.platform === "win32")) {
+          hit =
+            preHit ||
+            (mac
+              ? await hitTestUi(bounds, targetPt)
+              : await hitTestWinUi(bounds, targetPt));
+          lastClickHit = hit;
+          const note = formatHitNote(s, hit);
+          if (note) notes.push(note);
+          if (
+            s.target == null &&
+            hit?.hit &&
+            ["statictext", "group", "image"].includes(hit.hit.r) &&
+            lastUiTree?.elements?.length
+          ) {
+            const inputs = lastUiTree.elements
+              .map((e, i) => ({ e, id: i + 1 }))
+              .filter(({ e }) =>
+                ["textarea", "input", "search", "combobox"].includes(e.r),
+              )
+              .slice(0, 4)
+              .map(({ e, id }) => `#${id} ${e.r} "${e.t}" (${e.x},${e.y})`);
+            if (inputs.length) {
+              notes.push(
+                `Tip: click(${s.x},${s.y}) hit ${hit.hit.r} instead of an input. Visible text inputs: ${inputs.join(" | ")}. Use target:<id> instead of guessing.`,
+              );
             }
-            throw e;
           }
-          if (r + 1 < times) await delay(config.slow ? 120 : 18);
         }
-      } finally {
-        if (sendEscape && token === epoch && (busy || voice)) watchEscape();
-      }
-    }
-    if (a === "type") {
-      if (!localOnly && (mac || process.platform === "win32") && lastClickHit) {
-        const activeApp =
-          typeof driver.activeApp === "function"
-            ? driver.activeApp()
-            : typeof driver.active?.() === "string"
-              ? driver.active()
-              : "";
-        const blocked = checkTypeSafety(lastClickHit, activeApp);
-        if (blocked) {
-          logEvent("type-blocked", {
-            reason: blocked,
-            app: lastClickHit.app,
-            role: lastClickHit.hit?.r,
+        if (!localOnly && bounds.width && bounds.height) {
+          const nx = Math.max(
+            0,
+            Math.min(
+              1000,
+              Math.round(((targetPt.x - bounds.x) * 1000) / bounds.width),
+            ),
+          );
+          const ny = Math.max(
+            0,
+            Math.min(
+              1000,
+              Math.round(((targetPt.y - bounds.y) * 1000) / bounds.height),
+            ),
+          );
+          mark({
+            action: "circle",
+            id: "aim-ring",
+            x: nx,
+            y: ny,
+            r: 22,
+            color: "#38bdf8",
+            strokeWidth: 4,
+            ttl: 950,
           });
-          notes.push(blocked);
-          typeBlocked = true;
-          continue;
+        }
+        if (!localOnly)
+          showAiCursor(bounds, targetPt, { clicking: true, label: "Opensky" });
+        if (useWinBg) {
+          const phys = screen.dipToScreenPoint(targetPt);
+          driver.bgClick(
+            phys,
+            a === "right_click" ? "right" : "left",
+            a === "double_click" ? 2 : 1,
+          );
+        } else {
+          await driver.click(
+            last,
+            a === "right_click" ? "right" : "left",
+            a === "double_click" ? 2 : 1,
+          );
+        }
+        await delay(45);
+      }
+      if (a === "scroll") {
+        // Scroll directly where the pointer already is (sidebars, lists, editors,
+        // split panes) unless Gemini passed an explicit x,y or target.
+        await driver.scroll(s.dy);
+      }
+      if (a === "press") {
+        if (
+          typeBlocked &&
+          /^(?:enter|return)$/i.test(String(s.text || "").trim())
+        ) {
+          notes.push(
+            "Skipped Enter because the preceding type action was blocked by the focus guard.",
+          );
+          typeBlocked = false;
+          return false;
+        }
+        typeBlocked = false;
+        const times = s.repeat || 1;
+        // Otherwise our global stop shortcut intercepts Escape before it
+        // reaches the active app (e.g. leaving a text box in Excalidraw).
+        const sendEscape =
+          s.text.trim().toLowerCase() === "escape" &&
+          globalShortcut.isRegistered("Escape");
+        if (sendEscape) globalShortcut.unregister("Escape");
+        try {
+          for (let r = 0; r < times; r++) {
+            if (token !== epoch) throw Error("Cancelled");
+            try {
+              await syntheticInput.withKey(() => driver.press(s.text));
+            } catch (e) {
+              if (/Unsupported shortcut/.test(e.message)) {
+                result = `Unsupported shortcut "${s.text}". Use primary, shift, ctrl, alt, enter, tab, escape, space, up/down/left/right, or a-z/0-9.`;
+                break;
+              }
+              throw e;
+            }
+            if (r + 1 < times) await delay(config.slow ? 120 : 18);
+          }
+        } finally {
+          if (sendEscape && token === epoch && (busy || voice)) watchEscape();
         }
       }
-      typeBlocked = false;
-      for (const chunk of linux ? [s.text] : s.text.match(/.{1,60}/gsu)) {
-        await check();
-        await syntheticInput.withKey(() => driver.type(chunk));
-        await delay(12);
+      if (a === "type") {
+        if (
+          !localOnly &&
+          (mac || process.platform === "win32") &&
+          lastClickHit
+        ) {
+          const activeApp =
+            typeof driver.activeApp === "function"
+              ? driver.activeApp()
+              : typeof driver.active?.() === "string"
+                ? driver.active()
+                : "";
+          const blocked = checkTypeSafety(lastClickHit, activeApp);
+          if (blocked) {
+            logEvent("type-blocked", {
+              reason: blocked,
+              app: lastClickHit.app,
+              role: lastClickHit.hit?.r,
+            });
+            notes.push(blocked);
+            typeBlocked = true;
+            return false;
+          }
+        }
+        typeBlocked = false;
+        for (const chunk of linux ? [s.text] : s.text.match(/.{1,60}/gsu)) {
+          await check();
+          await syntheticInput.withKey(() => driver.type(chunk));
+          await delay(12);
+        }
       }
-    }
-    if (!localOnly) {
-      const navKey =
-        a === "press" &&
-        /^(?:primary\+[\[\]rtwl]|primary\+shift\+t|enter|return)$/i.test(
-          String(s.text || "").trim(),
+      if (!localOnly) {
+        const navKey =
+          a === "press" &&
+          /^(?:primary\+[\[\]rtwl]|primary\+shift\+t|enter|return)$/i.test(
+            String(s.text || "").trim(),
+          );
+        await delay(
+          config.slow
+            ? 250
+            : navKey
+              ? 380
+              : a === "press" || a === "move"
+                ? 18
+                : 45,
         );
-      await delay(
-        config.slow
-          ? 250
-          : navKey
-            ? 380
-            : a === "press" || a === "move"
-              ? 18
-              : 45,
-      );
-    }
-  }
+      }
+      return true;
+    },
+  });
   const combined = notes.length
     ? result
       ? [...notes, result].join(" | ")
@@ -1535,6 +1491,7 @@ function connect() {
     memory: getMemory(),
     getHistory: syncHistory,
     recordHistory,
+    onResumeCancelled: (reason) => takeover.cancel(reason || "new-request"),
     clearOverlay: (id) => clearOverlay(id),
     log: logEvent,
     speak: (chunks) => ui("audioOut", chunks),

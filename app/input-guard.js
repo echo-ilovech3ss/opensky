@@ -69,6 +69,11 @@ function windowsTyping(held, ignoredVks = null) {
   return false;
 }
 
+function windowsPointerDown(held) {
+  // VK_LBUTTON (0x01), VK_RBUTTON (0x02), VK_MBUTTON (0x04)
+  return held(0x01) < 0 || held(0x02) < 0 || held(0x04) < 0;
+}
+
 // Tracks OpenSky's own injected keyboard input so synthetic keystrokes and
 // held drag modifiers never trigger a false user takeover on Windows/macOS.
 function createSyntheticInputTracker({
@@ -121,5 +126,6 @@ module.exports = {
   watchMovement,
   alignWindowsPointer,
   windowsTyping,
+  windowsPointerDown,
   createSyntheticInputTracker,
 };

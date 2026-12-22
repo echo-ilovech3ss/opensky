@@ -1,6 +1,6 @@
 // Bind once. No shell or helper process on the input path.
 const ffi = require("koffi");
-const { windowsTyping } = require("./input-guard");
+const { windowsTyping, windowsPointerDown } = require("./input-guard");
 const mac = process.platform === "darwin";
 const keys = {
   enter: [36, 13],
@@ -253,6 +253,9 @@ function windows() {
     activeTitle,
     focus,
     typing: () => windowsTyping(held),
+    pointerDown: () => windowsPointerDown(held),
+    // The low bit reports a tap that began and ended between two polls.
+    escapePressed: () => (held(0x1b) & 0x8001) !== 0,
     getCursorPos() {
       const p = { x: 0, y: 0 };
       return getCursor(p) ? p : null;
