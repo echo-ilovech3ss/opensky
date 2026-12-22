@@ -177,4 +177,10 @@ test("copy_text validates, describes, and is allowed without coordinates", () =>
   );
   assert.equal(describeStep(step), "Copying text");
   assert.equal(evaluateStep(step, { platform: "win32" }).decision, "allow");
+  const [paste] = validate([{ action: "paste" }]);
+  assert.deepEqual(paste, { action: "paste" });
+  assert.equal(describeStep(paste), "Pasting");
+  assert.equal(evaluateStep(paste, { platform: "win32" }).decision, "allow");
+  assert.equal(evaluateStep(paste, { platform: "darwin" }).decision, "allow");
+  assert.equal(validate([{ action: "window", preset: "close" }]).length, 1);
 });

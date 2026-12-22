@@ -1098,6 +1098,8 @@ function evaluateStep(step, ctx = {}) {
   if (action === "click" || action === "double_click")
     return evaluateClick(step, ctx);
   if (action === "press") return evaluatePress(step, ctx);
+  if (action === "paste")
+    return evaluatePress({ ...step, action: "press", text: "primary+v" }, ctx);
   if (action === "type") return evaluateType(step, ctx);
   return allow();
 }

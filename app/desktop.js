@@ -280,7 +280,7 @@ function run(argv) {
       try { title = wins[i].name(); } catch (e) {}
       if (title === "Opensky" || title === "Opensky Overlay") continue;
       var sub = wins[i].attributes.byName("AXSubrole").value();
-      var resizable = mode === "minimize" || wins[i].attributes.byName("AXSize").settable();
+      var resizable = mode === "minimize" || mode === "close" || wins[i].attributes.byName("AXSize").settable();
       if (sub === "AXStandardWindow" && resizable) {
         w = wins[i];
         break;
@@ -292,6 +292,16 @@ function run(argv) {
     try { w.attributes.byName("AXMinimized").value = true; }
     catch (e) { w.miniaturized = true; }
     return "Minimized " + proc.name();
+  }
+  if (mode === "close") {
+    try {
+      var btn = w.buttons.whose({ subrole: "AXCloseButton" })();
+      if (btn.length) {
+        btn[0].click();
+        return "Closed " + proc.name();
+      }
+    } catch (e) {}
+    return "Could not close " + proc.name() + " window.";
   }
   w.position = [Number(argv[1]), Number(argv[2])];
   w.size = [Number(argv[3]), Number(argv[4])];
@@ -313,7 +323,7 @@ async function runMacWindow(s, workArea) {
       return "App not found: " + appName;
     }
   }
-  if (preset === "hide" || preset === "minimize") {
+  if (preset === "hide" || preset === "minimize" || preset === "close") {
     args = [preset, "0", "0", "0", "0", appName];
   } else {
     const rect = windowRect(s, workArea);
@@ -540,6 +550,8 @@ function summarizeStep(s) {
       return `type(${JSON.stringify(String(s.text).slice(0, 40))})`;
     case "copy_text":
       return `copy_text(${JSON.stringify(String(s.text ?? "").slice(0, 40))})`;
+    case "paste":
+      return "paste";
     case "click":
     case "double_click":
     case "right_click":
@@ -623,6 +635,8 @@ function describeStep(s) {
       return "Recording the screen";
     case "copy_text":
       return "Copying text";
+    case "paste":
+      return "Pasting";
     case "copy_region":
       return "Copying the picture";
     default:

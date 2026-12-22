@@ -116,6 +116,7 @@ const actions = [
   "clear",
   "theme",
   "copy_text",
+  "paste",
   "copy_region",
   "record",
   "terminal",
@@ -136,8 +137,7 @@ const windowPresets = [
   "center",
   "minimize",
   "hide",
-  // Closes one named window. Windows only.
-  ...(mac ? [] : ["close"]),
+  "close",
 ];
 const dragModifiers = ["shift", "alt", "ctrl", "primary", "meta"];
 const modifierAliases = {
@@ -824,9 +824,11 @@ function validate(steps) {
   }
   return joinSwitches(steps);
 }
-// Alt+Tab twice in a row only returns to the first window. Whoever asks for
-// that means two windows back, which takes one press of Alt and two of Tab.
-const switchKeys = /^alt\s*\+\s*(?:shift\s*\+\s*)?tab$/i;
+// Alt+Tab (Windows) or Cmd+Tab (macOS) twice in a row only returns to the first
+// window. Joining them holds the modifier and steps two windows back.
+const switchKeys = mac
+  ? /^primary\s*\+\s*(?:shift\s*\+\s*)?tab$/i
+  : /^alt\s*\+\s*(?:shift\s*\+\s*)?tab$/i;
 const isSwitch = (s) => s?.action === "press" && switchKeys.test(s.text || "");
 function joinSwitches(steps) {
   const out = [];

@@ -85,39 +85,18 @@ function showConfirm(request) {
 }
 $("confirmCancel").onclick = () => answerConfirm("cancel");
 $("confirmAllow").onclick = () => answerConfirm("allow");
-// New status text blurs in while the pill glides to its new width. Text that
-// only grew, like live speech, stays still.
-let pillGlide = null;
+// New status text fades in smoothly without layout or clip-path flicker.
 function setCaption(node, text) {
-  const pill = document.querySelector("main");
   const grew = !!node.textContent && text.startsWith(node.textContent);
-  const before = pill.getBoundingClientRect();
-  pillGlide?.cancel();
   node.textContent = text;
   // Long text keeps its end in view, where the newest words are.
   node.scrollTop = node.scrollHeight;
   node.classList.toggle("clipped", node.scrollHeight > node.clientHeight + 2);
   if (grew || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-  node.animate(
-    [
-      { opacity: 0, filter: "blur(5px)" },
-      { opacity: 1, filter: "blur(0)" },
-    ],
-    { duration: 240, easing: "ease-out" },
-  );
-  const after = pill.getBoundingClientRect();
-  if (!before.width || before.height !== after.height) return;
-  // Scaling the edges, not the width, keeps the text from wrapping mid-glide.
-  const spare = (after.width - before.width) / 2;
-  if (spare < -1) pillGlide = narrow(pill, before.width);
-  else if (spare > 1)
-    pillGlide = pill.animate(
-      [
-        { clipPath: `inset(-30px ${spare}px round 22px)` },
-        { clipPath: "inset(-30px -30px round 22px)" },
-      ],
-      { duration: 280, easing: "cubic-bezier(0.2, 0.9, 0.25, 1)" },
-    );
+  node.animate([{ opacity: 0.25 }, { opacity: 1 }], {
+    duration: 180,
+    easing: "ease-out",
+  });
 }
 function narrow(pill, from) {
   return pill.animate(
@@ -158,6 +137,14 @@ function refresh() {
         : "";
   $("identity").classList.toggle("listening", voice);
   const isCompact = (compact || voice) && $("settings").hidden;
+  const wasCompact = document.body.classList.contains("compact");
+  if (isCompact && !wasCompact) {
+    if (!text && document.activeElement === input) input.blur();
+    document
+      .querySelector("main")
+      .getAnimations()
+      .forEach((a) => a.cancel());
+  }
   input.placeholder = isCompact ? tr("Talk or type") : idlePrompt;
   document.body.classList.toggle("compact", isCompact);
   document.body.classList.toggle("draft", text);

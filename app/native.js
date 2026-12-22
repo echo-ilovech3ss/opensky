@@ -426,7 +426,7 @@ const keyAliases = {
   mediaprevioustrack: "previoustrack",
 };
 const driver = mac ? quartz() : windows();
-driver.press = (value) => {
+driver.press = (value, extraMask = 0) => {
   const chord = value
     .toLowerCase()
     .split("+")
@@ -445,7 +445,7 @@ driver.press = (value) => {
     )
   )
     throw Error("Unsupported shortcut");
-  let mask = 0;
+  let mask = extraMask;
   const held = [];
   try {
     for (const k of chord) {
@@ -456,7 +456,7 @@ driver.press = (value) => {
   } finally {
     for (const k of held) {
       mask &= ~(modifierMasks[k] || 0);
-      driver.key(keys[k][mac ? 0 : 1], false, mask);
+      driver.key(keys[k][mac ? 0 : 1], false, mask | extraMask);
     }
   }
 };

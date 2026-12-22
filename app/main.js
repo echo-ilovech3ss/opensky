@@ -221,7 +221,7 @@ function setCompactBar(enabled) {
   const a = primary().workArea;
   // macOS can retain the old fixed width unless resizing is enabled while
   // applying the new bounds. Restore the non-resizable panel afterwards.
-  bar.setResizable(true);
+  if (mac) bar.setResizable(true);
   try {
     bar.setMinimumSize(120, 48);
     if (compactVoice) {
@@ -237,7 +237,7 @@ function setCompactBar(enabled) {
       position(94);
     }
   } finally {
-    bar.setResizable(false);
+    if (mac) bar.setResizable(false);
   }
 }
 function stopNativeMic() {
@@ -1578,17 +1578,19 @@ async function runAct(steps, localOnly = false) {
           globalShortcut.isRegistered("Escape");
         if (sendEscape) globalShortcut.unregister("Escape");
         try {
-          // Letting go of Alt between presses only swaps the same two windows.
-          const switching = /^(alt|ctrl)\s*\+\s*(?:shift\s*\+\s*)?tab$/i.exec(
-            s.text.trim(),
-          );
+          // Letting go of Alt/Cmd between presses only swaps the same two windows.
+          const switching = (
+            mac
+              ? /^(primary|ctrl)\s*\+\s*(?:shift\s*\+\s*)?tab$/i
+              : /^(alt|ctrl)\s*\+\s*(?:shift\s*\+\s*)?tab$/i
+          ).exec(s.text.trim());
           if (switching && times > 1) {
             const back = /shift/i.test(s.text) ? ["shift"] : [];
             await syntheticInput.withKey(() =>
-              driver.holdModifiers([switching[1], ...back], async () => {
+              driver.holdModifiers([switching[1], ...back], async (mask) => {
                 for (let r = 0; r < times; r++) {
                   if (token !== epoch) throw Error("Cancelled");
-                  driver.press("tab");
+                  driver.press("tab", mask);
                   await delay(70);
                 }
               }),
@@ -1610,6 +1612,36 @@ async function runAct(steps, localOnly = false) {
         } finally {
           if (sendEscape && token === epoch && (busy || voice)) watchEscape();
         }
+      }
+      if (a === "paste") {
+        if (
+          !localOnly &&
+          (mac || process.platform === "win32") &&
+          lastClickHit
+        ) {
+          const activeApp =
+            typeof driver.activeApp === "function"
+              ? driver.activeApp()
+              : typeof driver.active?.() === "string"
+                ? driver.active()
+                : "";
+          const blocked = checkTypeSafety(lastClickHit, activeApp);
+          if (blocked) {
+            logEvent("type-blocked", {
+              reason: blocked,
+              app: lastClickHit.app,
+              role: lastClickHit.hit?.r,
+            });
+            notes.push(blocked);
+            typeBlocked = true;
+            return false;
+          }
+        }
+        typeBlocked = false;
+        await syntheticInput.withKey(() => driver.press("primary+v"));
+        notes.push("Pasted from clipboard.");
+        result = "Pasted from clipboard";
+        return true;
       }
       if (a === "type") {
         if (
@@ -1894,11 +1926,11 @@ ipcMain.on("compactHeight", (_, h) => {
   const area = screen.getDisplayMatching(bounds).workArea;
   const y = Math.max(area.y, Math.min(bounds.y, area.y + area.height - height));
   if (bounds.height !== height || bounds.y !== y) {
-    bar.setResizable(true);
+    if (mac) bar.setResizable(true);
     try {
       bar.setBounds({ x: bounds.x, y, width: bounds.width, height });
     } finally {
-      bar.setResizable(false);
+      if (mac) bar.setResizable(false);
     }
   }
 });

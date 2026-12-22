@@ -238,7 +238,7 @@ svg {
   order: 1;
   color: #ffffff;
   background: #000000;
-  animation: focus-in 240ms ease-out;
+  animation: focus-in 180ms ease-out;
 }
 #command #stop:hover {
   background: #26343a;
@@ -251,8 +251,7 @@ svg {
 @keyframes focus-in {
   from {
     opacity: 0;
-    filter: blur(6px);
-    scale: 0.7;
+    scale: 0.8;
   }
 }
 /* A sent command melts, then a small flower drops out of the bar. */
@@ -380,8 +379,8 @@ body.compact #voiceBloom {
   display: block;
   width: 72px;
   height: 72px;
-  margin-bottom: -10px;
-  z-index: 2;
+  margin-bottom: -8px;
+  z-index: 1;
   -webkit-app-region: drag;
   flex: none;
   /* It grows out of the pill the way a droplet leaves water. */
@@ -474,7 +473,10 @@ body[data-state="paused"] .orb {
 }
 
 body.compact main {
+  position: relative;
+  z-index: 2;
   margin: 0 12px 14px;
+  width: 300px;
   max-width: 366px;
   min-width: 0;
   flex: none;
@@ -486,9 +488,14 @@ body.compact main {
     0 6px 16px rgba(6, 60, 110, 0.22);
 }
 body.compact #command {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto auto;
+  align-items: center;
+  column-gap: 6px;
+  row-gap: 0;
   min-height: 38px;
-  padding: 4px 5px 4px 16px;
-  gap: 6px;
+  padding: 4px 8px 4px 16px;
 }
 body.compact #command #gear,
 body.compact #response,
@@ -496,45 +503,68 @@ body.compact #identity,
 body.compact #ghost {
   display: none !important;
 }
-/* Only the status shows at rest. The text box is always live underneath, so
-   typing, focusing it with Tab or pointing at the pill opens it. */
-body.compact #prompt {
-  min-width: 0;
-  width: 0;
-  flex: 0 0 0;
-  opacity: 0;
+/* Keep the caption and Stop pinned on row 1 so hovering never moves Stop.
+   The text box stays live on row 2 for Tab focus, typing, or hover. */
+body.compact #command #stop {
+  grid-column: 2;
+  grid-row: 1;
+  align-self: start;
+  order: 0;
+  margin: 0;
+  position: relative;
+  z-index: 3;
 }
-body.compact:not(.draft) main:not(:hover) #go:not(:focus-visible) {
-  position: absolute;
+body.compact #prompt {
+  grid-column: 1;
+  grid-row: 2;
+  min-width: 0;
+  width: 100%;
+  height: 0;
+  min-height: 0;
+  padding: 0;
   opacity: 0;
+  overflow: hidden;
   pointer-events: none;
 }
-body.compact.draft main,
-body.compact main:hover {
-  width: 300px;
+body.compact #command #go {
+  grid-column: 2;
+  grid-row: 2;
+  height: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
 }
 body.compact.draft #command,
-body.compact main:hover #command {
-  flex-wrap: wrap;
+body.compact main:hover #command,
+body.compact main:has(#prompt:focus-visible) #command {
+  row-gap: 6px;
 }
 body.compact main:has(#confirm:not([hidden])) {
   width: 100%;
 }
-main:has(#confirm:not([hidden])) #voiceCaption {
-  flex: 1;
-}
 body.compact.draft #prompt,
-body.compact main:hover #prompt {
-  flex: 1 1 100px;
+body.compact main:hover #prompt,
+body.compact main:has(#prompt:focus-visible) #prompt {
+  height: 30px;
+  padding: 4px 2px;
   opacity: 1;
+  pointer-events: auto;
 }
-body.compact.draft #voiceCaption,
-body.compact main:hover #voiceCaption {
-  flex: 1 1 100%;
-  padding-top: 5px;
+body.compact.draft #command #go,
+body.compact main:hover #command #go,
+body.compact main:has(#prompt:focus-visible) #command #go {
+  height: 30px;
+  padding: 6px;
+  opacity: 1;
+  pointer-events: auto;
 }
 body.compact #voiceCaption {
   display: block !important;
+  grid-column: 1;
+  grid-row: 1;
   max-height: calc(4 * 1.36em);
   min-width: 0;
   font-size: 14px;
