@@ -3,6 +3,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { execFile, spawn } = require("node:child_process");
 const { promisify } = require("node:util");
+const { idOf, pickByLabel } = require("./targets");
 
 const exec = promisify(execFile);
 
@@ -303,6 +304,15 @@ async function runMacWindow(s, workArea) {
   const preset = s.preset || s.text;
   const appName = s.app || "";
   let args;
+  if (preset === "focus") {
+    if (!appName) return "Name the app to bring forward.";
+    try {
+      await exec("/usr/bin/open", ["-a", appName], { timeout: 3000 });
+      return "Switched to " + appName;
+    } catch {
+      return "App not found: " + appName;
+    }
+  }
   if (preset === "hide" || preset === "minimize") {
     args = [preset, "0", "0", "0", "0", appName];
   } else {
@@ -525,85 +535,47 @@ function summarizeStep(s) {
 function resolveTarget(tree, target) {
   if (!tree?.elements?.length || !Number.isInteger(target) || target < 1)
     return null;
-  const el = tree.elements[target - 1];
+  const el = tree.elements.find((_, i) => idOf(tree, i) === target);
   if (!el || !Number.isFinite(el.x) || !Number.isFinite(el.y)) return null;
   return el;
 }
 
-function resolveTargetByText(tree, query) {
-  if (!tree?.elements?.length || typeof query !== "string") return null;
-  const norm = (s) =>
-    String(s || "")
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, " ")
-      .trim();
-  const q = norm(query);
-  if (!q) return null;
-  const qTokens = q.split(/\s+/).filter(Boolean);
-  const roleBonus = (r) =>
-    ["textarea", "input", "search", "combobox"].includes(r)
-      ? 30
-      : ["button", "link", "tab", "menuitem"].includes(r)
-        ? 25
-        : 0;
-  let best = null;
-  let bestScore = 0;
-  let bestId = 0;
-  for (let i = 0; i < tree.elements.length; i++) {
-    const el = tree.elements[i];
-    if (!Number.isFinite(el.x) || !Number.isFinite(el.y)) continue;
-    if (el.disabled || el.occluded) continue;
-    const t = norm(el.t);
-    if (!t) continue;
-    let score = 0;
-    if (t === q) score = 100;
-    else if (t.startsWith(q)) score = 80;
-    else if (t.includes(q))
-      score = 60 + Math.min(15, Math.round((q.length / t.length) * 15));
-    else if (qTokens.length >= 2) {
-      let hits = 0;
-      for (const tok of qTokens) {
-        if (tok.length >= 2 && t.includes(tok)) hits++;
-      }
-      if (hits >= Math.ceil(qTokens.length * 0.6)) {
-        score = Math.round((hits / qTokens.length) * 50);
-      }
-    }
-    if (!score) continue;
-    score += roleBonus(el.r);
-    if (el.inModal) score += 20;
-    if (score > bestScore) {
-      bestScore = score;
-      best = el;
-      bestId = i + 1;
-    }
-  }
-  return best ? { ...best, id: bestId } : null;
+const resolveTargetByText = pickByLabel;
+
+// Which elements to show the model one by one. Tabs have their own list, so
+// fifty of them can't push the page itself out.
+function listed(tree, limit = 85) {
+  const crowded = tree.elements.filter((e) => e.r === "tab").length > 12;
+  const picked = [];
+  for (let i = 0; i < tree.elements.length && picked.length < limit; i++)
+    if (!crowded || tree.elements[i].r !== "tab") picked.push(i);
+  return picked;
 }
 
 function buildFrameMarks(tree, limit = 85) {
   if (!tree?.elements?.length) return [];
   const marks = [];
-  const included = new Set();
-  for (let i = 0; i < Math.min(limit, tree.elements.length); i++) {
+  const included = new Set(listed(tree, limit));
+  for (const i of included) {
     const e = tree.elements[i];
-    included.add(i);
+    if (e.offscreen || e.occluded) continue;
     marks.push({
-      id: i + 1,
+      id: idOf(tree, i),
       x: e.x,
       y: e.y,
       w: e.w || 20,
       h: e.h || 20,
     });
   }
-  for (let i = limit; i < tree.elements.length; i++) {
+  for (let i = 0; i < tree.elements.length; i++) {
     const e = tree.elements[i];
     if (
       !included.has(i) &&
+      !e.occluded &&
       ["textarea", "input", "search", "combobox"].includes(e.r)
     ) {
       marks.push({
-        id: i + 1,
+        id: idOf(tree, i),
         x: e.x,
         y: e.y,
         w: e.w || 20,
@@ -620,7 +592,20 @@ function formatUiContext(tree, history = []) {
     const winPart = tree.window ? ` | Focused window: "${tree.window}"` : "";
     const urlPart = tree.url ? ` | URL: ${tree.url}` : "";
     lines.push(`Active app: ${tree.app || "Unknown"}${winPart}${urlPart}`);
-    if (tree.tabs?.length) {
+    const tabs = (tree.elements || [])
+      .map((e, i) => ({ e, id: idOf(tree, i) }))
+      .filter(({ e }) => e.r === "tab");
+    if (tabs.length > 12) {
+      lines.push(
+        `Tabs (${tabs.length}; click one with target:<id> or match:"<title>", also when it is scrolled out of view): ${tabs
+          .slice(0, 100)
+          .map(
+            ({ e, id }) =>
+              `#${id} "${e.t.slice(0, 48)}"${e.selected ? " (current)" : ""}`,
+          )
+          .join(" | ")}`,
+      );
+    } else if (tree.tabs?.length) {
       lines.push(
         `Visible browser tabs (${tree.tabs.length}): ${tree.tabs
           .slice(0, 12)
@@ -637,6 +622,16 @@ function formatUiContext(tree, history = []) {
           .join(", ")}`,
       );
     }
+    const open = (tree.openWindows || []).filter((w) => !w.front);
+    if (open.length)
+      lines.push(
+        `Other windows open now, front to back (bring one forward with window preset:"focus" app:"<app or title>"): ${open
+          .slice(0, 14)
+          .map(
+            (w) => `${w.app} "${w.title}"${w.minimized ? " (minimized)" : ""}`,
+          )
+          .join(" | ")}`,
+      );
     if (tree.focused?.r) {
       lines.push(
         `Focused UI element: ${tree.focused.r} "${tree.focused.t}" (${tree.focused.x},${tree.focused.y})`,
@@ -663,10 +658,14 @@ function formatUiContext(tree, history = []) {
     for (let i = 0; i < tree.elements.length; i++) {
       const e = tree.elements[i];
       if (inputRoles.has(e.r)) {
-        inputs.push(`#${i + 1} ${e.r} "${e.t}" (${e.x},${e.y})`);
+        inputs.push(
+          `#${idOf(tree, i)} ${e.r} "${e.t}" (${Math.round(e.x)},${Math.round(e.y)})`,
+        );
       }
       if (/sidebar|compact mode|panel|navigation|toggle/i.test(e.t || "")) {
-        layoutControls.push(`#${i + 1} ${e.r} "${e.t}" (${e.x},${e.y})`);
+        layoutControls.push(
+          `#${idOf(tree, i)} ${e.r} "${e.t}" (${Math.round(e.x)},${Math.round(e.y)})`,
+        );
       }
     }
     if (inputs.length) {
@@ -684,14 +683,32 @@ function formatUiContext(tree, history = []) {
         `Off-screen scrollable items: ${tree.offscreenAbove || 0} above, ${tree.offscreenBelow || 0} below (scroll inside that pane or use search to reveal).`,
       );
     }
-    const formatted = tree.elements
-      .slice(0, 85)
-      .map((e, i) => `#${i + 1} ${e.r} "${e.t}" (${e.x},${e.y})`)
+    const shown = listed(tree);
+    const formatted = shown
+      .map((i) => ({ e: tree.elements[i], i }))
+      .map(
+        ({ e, i }) =>
+          `#${idOf(tree, i)} ${e.r} "${e.t}" (${Math.round(e.x)},${Math.round(e.y)})${e.disabled ? " disabled" : ""}${e.occluded ? " covered by another window" : ""}`,
+      )
       .join("\n");
     lines.push(
       'Clickable UI elements in focused window (prefer match:"<label>" or target:<id>; one item per line):',
     );
     lines.push(formatted);
+    const more =
+      tree.elements.length -
+      shown.length -
+      (shown.some((i) => tree.elements[i].r === "tab")
+        ? 0
+        : tree.elements.filter((e) => e.r === "tab").length);
+    if (more > 0)
+      lines.push(
+        `${more} more elements are on screen but not listed. match:"<label>" searches all of them, so use it before scrolling or guessing.`,
+      );
+    if (tree.partial)
+      lines.push(
+        "This window is too large to read completely. If a label is missing, zoom_inspect or search inside the app.",
+      );
   }
   if (!lines.length) return "";
   return "[Desktop Context]\n" + lines.join("\n");

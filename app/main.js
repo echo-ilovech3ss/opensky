@@ -1,3 +1,4 @@
+const { idOf } = require("./targets");
 const {
   app,
   BrowserWindow,
@@ -54,8 +55,13 @@ const { Gemini } = require("./gemini");
 const { MemoryStore } = require("./memory");
 const {
   readWinUiTree,
+  selectWinUi,
+  revealWinUi,
+  readWinText,
   hitTestWinUi,
   runWinWindow,
+  warmWinUi,
+  closeWinUi,
   findWinApp,
 } = require("./win-ui");
 const { isFullAccess, runTerminal } = require("./shell-tool");
@@ -184,6 +190,8 @@ let memory = null;
 function getMemory() {
   if (!memory) {
     memory = new MemoryStore(path.join(app.getPath("userData"), "memory.json"));
+    if (memory.restored) logEvent("memory-restored", memory.stats());
+    if (memory.damaged) logEvent("memory-damaged", "Kept a copy to rescue.");
   }
   return memory;
 }
@@ -245,20 +253,32 @@ function recordHistory(request, steps, result = "") {
   if (actionHistory.length > 40)
     actionHistory.splice(0, actionHistory.length - 40);
 }
+// UI Automation works in physical pixels, and Electron in scaled ones.
+const physicalRect = (rect) => screen.dipToScreenRect(null, rect);
+const winTree = (bounds, app) => readWinUiTree(physicalRect(bounds), app);
+const winHit = (bounds, point) =>
+  hitTestWinUi(physicalRect(bounds), screen.dipToScreenPoint(point));
+let seenTrees = [];
+function noteTree(tree) {
+  lastUiTree = tree;
+  lastUiTreeAt = Date.now();
+  seenTrees = [...seenTrees.slice(-3), { tree, at: lastUiTreeAt }];
+}
+// The model needs a moment to answer, so it means the screen from before that.
+const treeModelSaw = () =>
+  (seenTrees.findLast((s) => Date.now() - s.at > 350) || seenTrees[0])?.tree;
 async function desktopContext() {
   const prev = beforeActionTree;
   beforeActionTree = null;
   if (mac && systemPreferences.isTrustedAccessibilityClient(false)) {
     const tree = await readUiTree(primary().bounds);
     if (tree) {
-      lastUiTree = tree;
-      lastUiTreeAt = Date.now();
+      noteTree(tree);
     }
   } else if (process.platform === "win32") {
-    const tree = await readWinUiTree(primary().bounds);
+    const tree = await winTree(primary().bounds);
     if (tree) {
-      lastUiTree = tree;
-      lastUiTreeAt = Date.now();
+      noteTree(tree);
     }
   }
   const diff = prev && lastUiTree ? formatStateDiff(prev, lastUiTree) : "";
@@ -376,19 +396,22 @@ const actionGate = createActionGate({
   platform: process.platform,
   getTree: () => lastUiTree,
   setTree: (tree) => {
-    lastUiTree = tree;
-    lastUiTreeAt = Date.now();
+    noteTree(tree);
   },
   readTree: (bounds) =>
     mac
       ? readUiTree(bounds)
       : process.platform === "win32"
-        ? readWinUiTree(bounds)
+        ? winTree(bounds)
         : Promise.resolve(null),
+  getSeenTree: treeModelSaw,
+  reveal: revealWinUi,
+  readText: (bounds) => readWinText(physicalRect(bounds)),
+  aim: async (point) => (driver.hypr ? null : media("aim", point)),
   hitTest: async (bounds, point) => {
     // Move our own bar off the target, or we would inspect and click it.
     if (visibility.dodge(point, primary().workArea)) await delay(35);
-    return mac ? hitTestUi(bounds, point) : hitTestWinUi(bounds, point);
+    return mac ? hitTestUi(bounds, point) : winHit(bounds, point);
   },
   getActiveApp: activeAppHint,
   getActiveTitle: activeTitleHint,
@@ -952,6 +975,8 @@ async function act(steps, localOnly = false) {
     throw err;
   }
 }
+// Where Opensky's own pointer was left, so the next request starts there.
+let aiPlace = null;
 async function runAct(steps, localOnly = false) {
   disarm();
   if (!localOnly) shortcuts.reset();
@@ -961,7 +986,7 @@ async function runAct(steps, localOnly = false) {
   const speed = mouseSpeed(config);
   const pace = pointerPace(config);
   let last = await cursor(),
-    virtualPt = last,
+    virtualPt = aiPlace || last,
     result = "";
   const notes = [];
   let lastClickHit = null;
@@ -971,7 +996,17 @@ async function runAct(steps, localOnly = false) {
     beforeActionTree = lastUiTree;
   }
   const vCursor = useVirtualCursor();
-  const useWinBg = vCursor && process.platform === "win32" && !!driver.bgClick;
+  // Opensky's own pointer does the travelling. For the press itself it borrows
+  // the real one for a moment and puts it back, because many Windows apps
+  // ignore clicks that did not come from a mouse.
+  const borrow = vCursor && process.platform === "win32" && !!driver.clickAt;
+  const giveBack = async (saved, left) => {
+    const now = driver.getCursorPos();
+    // The user already moved on. Leave the pointer where they want it.
+    if (saved && now && Math.hypot(now.x - left.x, now.y - left.y) < 3)
+      driver.move(saved);
+    last = await cursor();
+  };
   const check = async () => {
     let steered = false;
     while (
@@ -1125,7 +1160,7 @@ async function runAct(steps, localOnly = false) {
             result = "Could not resize front window.";
           }
         } else if (process.platform === "win32") {
-          result = await runWinWindow(s, primary().workArea);
+          result = await runWinWindow(s, primary().workArea, physicalRect);
         } else {
           result = "Window tiling is supported on macOS and Windows.";
         }
@@ -1136,17 +1171,15 @@ async function runAct(steps, localOnly = false) {
         if (mac) {
           const tree = await readUiTree(primary().bounds, s.app || "");
           if (tree) {
-            lastUiTree = tree;
-            lastUiTreeAt = Date.now();
+            noteTree(tree);
             result = formatUiContext(tree, actionHistory);
           } else {
             result = "No UI elements detected.";
           }
         } else if (process.platform === "win32") {
-          const tree = await readWinUiTree(primary().bounds, s.app || "");
+          const tree = await winTree(primary().bounds, s.app || "");
           if (tree) {
-            lastUiTree = tree;
-            lastUiTreeAt = Date.now();
+            noteTree(tree);
             result = formatUiContext(tree, actionHistory);
           } else {
             result = "No UI elements detected.";
@@ -1171,39 +1204,34 @@ async function runAct(steps, localOnly = false) {
           mac || driver.hypr ? pt : screen.dipToScreenPoint(pt);
         const p0 = pts[0];
         const moveFrames = pace.approach;
-        const startPt = useWinBg ? virtualPt : last;
+        const startPt = borrow ? virtualPt : last;
+        const savedPhysical = borrow ? driver.getCursorPos() : null;
         for (const pt of interpolateDrag(startPt, p0, moveFrames)) {
           await check();
           if (!localOnly) showAiCursor(bounds, pt, { label: "Opensky" });
-          if (useWinBg) {
-            virtualPt = pt;
-            driver.bgMove?.(mapPoint(pt));
-          } else {
+          virtualPt = pt;
+          if (!borrow) {
             last = pt;
             await driver.move(mapPoint(pt));
           }
           await delay(pace.approachStep);
         }
-        if (!useWinBg && visibility.park(last)) await delay(30);
+        if (visibility.park(p0)) await delay(30);
         await check();
+        if (borrow) {
+          last = p0;
+          await driver.move(mapPoint(p0));
+          await delay(24);
+        }
         const sendDown = (pt, mask) =>
-          useWinBg
-            ? driver.bgMouseDown(mapPoint(pt), button)
-            : driver.mouseDown(mapPoint(pt), button, mask);
+          driver.mouseDown(mapPoint(pt), button, mask);
         const sendDrag = (pt, mask) =>
-          useWinBg
-            ? driver.bgMouseDrag(mapPoint(pt), button)
-            : driver.mouseDrag(mapPoint(pt), button, mask);
-        const sendUp = (pt, mask) =>
-          useWinBg
-            ? driver.bgMouseUp(mapPoint(pt), button)
-            : driver.mouseUp(mapPoint(pt), button, mask);
-        if (useWinBg || (driver.holdModifiers && driver.mouseDown)) {
-          const savedPhysical =
-            !useWinBg && vCursor ? driver.getCursorPos?.() : null;
+          driver.mouseDrag(mapPoint(pt), button, mask);
+        const sendUp = (pt, mask) => driver.mouseUp(mapPoint(pt), button, mask);
+        if (driver.holdModifiers && driver.mouseDown) {
           const execDrag = async (mask = 0) => {
             let dragPt = p0;
-            if (!useWinBg) last = p0;
+            last = p0;
             if (!localOnly)
               showAiCursor(bounds, dragPt, {
                 dragging: true,
@@ -1232,8 +1260,7 @@ async function runAct(steps, localOnly = false) {
                       dragging: true,
                       label: "Dragging",
                     });
-                  if (useWinBg) virtualPt = pt;
-                  else last = pt;
+                  virtualPt = last = pt;
                   sendDrag(dragPt, mask);
                   await delay(pace.dragStep);
                 }
@@ -1243,25 +1270,46 @@ async function runAct(steps, localOnly = false) {
               if (!localOnly)
                 showAiCursor(bounds, dragPt, { label: "Opensky" });
               if (savedPhysical) {
-                try {
-                  driver.move(savedPhysical);
-                } catch {}
+                await delay(24);
+                await giveBack(savedPhysical, mapPoint(dragPt)).catch(() => {});
               }
             }
           };
-          if (useWinBg) await execDrag(0);
-          else {
-            await syntheticInput.withModifier(() =>
-              driver.holdModifiers(s.modifiers || [], execDrag),
-            );
-            if (savedPhysical) last = await cursor();
-          }
+          await syntheticInput.withModifier(() =>
+            driver.holdModifiers(s.modifiers || [], execDrag),
+          );
         }
         if (!localOnly) await delay(pace.afterDrag);
         return true;
       }
-      if (s.match && (a === "move" || pointerInput)) {
-        const matched = resolveTargetByText(lastUiTree, s.match);
+      const click = a.includes("click");
+      const el = click ? gate.ctx?.element : null;
+      // Tabs switch exactly, however many there are and however narrow. The
+      // pointer is only needed when an app does not offer that.
+      const switchTab = async () => {
+        const done = !!el.selected || (await selectWinUi(el.rid));
+        if (done)
+          notes.push(
+            el.selected
+              ? `Tab "${el.t}" was already open.`
+              : `Switched to tab "${el.t}".`,
+          );
+        return done;
+      };
+      const isTab =
+        borrow && !localOnly && a === "click" && el?.r === "tab" && !!el.rid;
+      if (isTab && el.offscreen) {
+        lastClickHit = null;
+        if (await switchTab()) return true;
+        notes.push(
+          `Could not switch to tab "${el.t}" because it is scrolled out of view. Scroll the tab strip or use the app's tab search.`,
+        );
+        return false;
+      }
+      // The gate has already aimed these on Windows.
+      const aimed = click && process.platform === "win32" && !localOnly;
+      if (s.match && !aimed && (a === "move" || pointerInput)) {
+        const matched = resolveTargetByText(lastUiTree, s.match, s);
         if (matched) {
           s.x = matched.x;
           s.y = matched.y;
@@ -1273,7 +1321,7 @@ async function runAct(steps, localOnly = false) {
           return false;
         }
       }
-      if (s.target != null && (a === "move" || pointerInput)) {
+      if (s.target != null && !aimed && (a === "move" || pointerInput)) {
         const resolved = resolveTarget(lastUiTree, s.target);
         if (resolved) {
           s.x = resolved.x;
@@ -1285,10 +1333,10 @@ async function runAct(steps, localOnly = false) {
           return false;
         }
       }
-      let targetPt = useWinBg ? virtualPt : last;
+      let targetPt = borrow ? virtualPt : last;
       if (s.x != null && (a === "move" || pointerInput)) {
         const p = toScreenPoint(bounds, s);
-        const start = useWinBg ? virtualPt : last;
+        const start = borrow ? virtualPt : last;
         const frames = vCursor ? pace.virtual : pace.travel;
         const path = vCursor
           ? interpolateArc(start, p, frames)
@@ -1297,12 +1345,8 @@ async function runAct(steps, localOnly = false) {
           await check();
           targetPt = pt;
           if (!localOnly) showAiCursor(bounds, pt, { label: "Opensky" });
-          if (useWinBg) {
-            virtualPt = pt;
-            driver.bgMove?.(
-              mac || driver.hypr ? pt : screen.dipToScreenPoint(pt),
-            );
-          } else {
+          virtualPt = pt;
+          if (!borrow) {
             last = pt;
             await driver.move(
               mac || driver.hypr ? pt : screen.dipToScreenPoint(pt),
@@ -1310,16 +1354,23 @@ async function runAct(steps, localOnly = false) {
           }
           if (frames > 1) await delay(pace.step);
         }
+        // Hovering only means something with the real pointer.
+        if (borrow && a === "move") {
+          last = p;
+          driver.move(screen.dipToScreenPoint(p));
+        }
         if (frames === 1 && !a.includes("click")) await delay(25);
         if (a.includes("click")) await delay(16);
         if (
-          !useWinBg &&
+          !borrow &&
           (a.includes("click") ||
             (a === "scroll" && process.platform === "win32"))
         )
           observed = await check();
       }
-      if (pointerInput && !useWinBg) {
+      if (borrow && click && visibility.dodge(targetPt, primary().workArea))
+        await delay(35);
+      if (pointerInput && !borrow) {
         const moved = !localOnly
           ? visibility.dodge(last, primary().workArea)
           : visibility.park(last);
@@ -1338,9 +1389,17 @@ async function runAct(steps, localOnly = false) {
             preHit ||
             (mac
               ? await hitTestUi(bounds, targetPt)
-              : await hitTestWinUi(bounds, targetPt));
+              : await winHit(bounds, targetPt));
           lastClickHit = hit;
-          const note = formatHitNote(s, hit);
+          const note =
+            formatHitNote(s, hit) +
+            (gate.how === "moved"
+              ? " (followed it after the screen scrolled)"
+              : gate.how === "changed"
+                ? " (this part of the screen changed after you looked, so check the result)"
+                : gate.how === "text"
+                  ? " (found by reading the picture)"
+                  : "");
           if (note) notes.push(note);
           if (
             s.target == null &&
@@ -1349,7 +1408,7 @@ async function runAct(steps, localOnly = false) {
             lastUiTree?.elements?.length
           ) {
             const inputs = lastUiTree.elements
-              .map((e, i) => ({ e, id: i + 1 }))
+              .map((e, i) => ({ e, id: idOf(lastUiTree, i) }))
               .filter(({ e }) =>
                 ["textarea", "input", "search", "combobox"].includes(e.r),
               )
@@ -1364,13 +1423,20 @@ async function runAct(steps, localOnly = false) {
         }
         if (!localOnly)
           showAiCursor(bounds, targetPt, { clicking: true, label: "Opensky" });
-        if (useWinBg) {
-          const phys = screen.dipToScreenPoint(targetPt);
-          driver.bgClick(
-            phys,
+        if (isTab && (await switchTab())) {
+          // Done without the pointer.
+        } else if (borrow) {
+          await check();
+          const spot = screen.dipToScreenPoint(targetPt);
+          const saved = driver.getCursorPos();
+          await driver.clickAt(
+            spot,
             a === "right_click" ? "right" : "left",
             a === "double_click" ? 2 : 1,
           );
+          // Some apps ask where the pointer is while they handle the click.
+          await delay(40);
+          await giveBack(saved, spot);
         } else {
           await driver.click(
             last,
@@ -1383,8 +1449,35 @@ async function runAct(steps, localOnly = false) {
       if (a === "scroll") {
         // Scroll directly where the pointer already is (sidebars, lists, editors,
         // split panes) unless Gemini passed an explicit x,y or target.
-        await driver.scroll(s.dy);
+        if (borrow) {
+          // Scroll what the user asked about, not whatever is under their hand.
+          const front = lastUiTree?.rect;
+          const here = driver.getCursorPos();
+          const inside = (p) =>
+            !front ||
+            (p.x >= front.x &&
+              p.y >= front.y &&
+              p.x < front.x + front.w &&
+              p.y < front.y + front.h);
+          const aim = screen.dipToScreenPoint(targetPt);
+          const spot =
+            s.x != null || (aiPlace && inside(aim))
+              ? aim
+              : inside(here)
+                ? here
+                : {
+                    x: Math.round(front.x + front.w / 2),
+                    y: Math.round(front.y + front.h / 2),
+                  };
+          await check();
+          driver.move(spot);
+          await delay(16);
+          driver.scroll(s.dy);
+          await delay(30);
+          await giveBack(here, spot);
+        } else await driver.scroll(s.dy);
       }
+      if (pointerInput || a === "move") aiPlace = virtualPt;
       if (a === "press") {
         if (
           typeBlocked &&
@@ -1604,12 +1697,11 @@ function connect() {
         (!lastUiTree || Date.now() - lastUiTreeAt > 1500)
       ) {
         if (!uiTreeRefreshing) {
-          const reader = mac ? readUiTree : readWinUiTree;
+          const reader = mac ? readUiTree : winTree;
           uiTreeRefreshing = reader(primary().bounds)
             .then((tree) => {
               if (tree) {
-                lastUiTree = tree;
-                lastUiTreeAt = Date.now();
+                noteTree(tree);
               }
             })
             .catch(() => {})
@@ -1868,7 +1960,8 @@ function windowFor(file, options) {
   });
   win.setAlwaysOnTop(true, "floating");
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-  if (mac) win.setContentProtection(true);
+  // Our bar and pointer must not hide the screen from the model.
+  if (!linux) win.setContentProtection(true);
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (e) => e.preventDefault());
   win.loadFile(path.join(__dirname, file + ".html"));
@@ -1948,7 +2041,10 @@ else
         if (!bar.isFocused()) previous = driver.active();
       }, 200).unref();
     openShortcut.start(config.openShortcut);
-    if (process.platform === "win32") taskbarButton();
+    if (process.platform === "win32") {
+      taskbarButton();
+      warmWinUi();
+    }
     if (process.argv.includes(settingsFlag))
       bar.webContents.once("did-finish-load", () => ui("openSettings"));
     tray = new Tray(
@@ -1998,6 +2094,7 @@ else
     });
   });
 app.on("will-quit", () => {
+  closeWinUi();
   escapeWatcher?.stop();
   stopNativeMic();
   live?.close();

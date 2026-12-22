@@ -220,6 +220,7 @@ function release() {
   display = null;
   video.srcObject = null;
   frameCanvas.width = 0;
+  shown = [];
   opening = null;
 }
 let playCtx = null,
@@ -389,6 +390,34 @@ function capture() {
   return opening;
 }
 const frameCanvas = document.createElement("canvas");
+// The last few pictures the model was shown, in gray, to notice when the screen
+// moved before a click. They never leave memory.
+let shown = [];
+function grayFrame(c, ctx) {
+  const { data } = ctx.getImageData(0, 0, c.width, c.height);
+  const gray = new Uint8Array(c.width * c.height);
+  for (let i = 0, k = 0; i < gray.length; i++, k += 4)
+    gray[i] = (data[k] * 3 + data[k + 1] * 6 + data[k + 2]) / 10;
+  return { data: gray, w: c.width, h: c.height };
+}
+function aim(now, arg) {
+  // The model answers about a picture it has already looked at for a moment.
+  const at = performance.now();
+  const seen = shown.findLast((f) => at - f.at > 350) || shown[0];
+  const x = (arg.x * now.w) / 1000;
+  const y = (arg.y * now.h) / 1000;
+  const move = steady.shift(seen, now, x, y) || { dx: 0, dy: 0 };
+  const px = x + move.dx;
+  const py = y + move.dy;
+  const icon = steady.mark(now, px, py);
+  const unit = (p) => ({ x: (p.x * 1000) / now.w, y: (p.y * 1000) / now.h });
+  return {
+    ...unit({ x: px, y: py }),
+    moved: !!(move.dx || move.dy),
+    changed: !!move.changed,
+    icon: icon && unit(icon),
+  };
+}
 async function waitForVideoFrame(timeoutMs = 1000) {
   if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0)
     return;
@@ -433,7 +462,8 @@ async function media(kind, arg) {
   await waitForVideoFrame();
   const { videoWidth: w, videoHeight: h } = video;
   const isRegion = kind === "crop" || kind === "zoom";
-  const c = isRegion ? document.createElement("canvas") : frameCanvas;
+  const c =
+    isRegion || kind === "aim" ? document.createElement("canvas") : frameCanvas;
   const r = isRegion ? arg : { x: 0, y: 0, w: 1000, h: 1000 };
   const rawW = (w * r.w) / 1000;
   const rawH = (h * r.h) / 1000;
@@ -447,7 +477,7 @@ async function media(kind, arg) {
   const height = Math.max(1, Math.round(rawH * scale));
   if (c.width !== width) c.width = width;
   if (c.height !== height) c.height = height;
-  const ctx = c.getContext("2d");
+  const ctx = c.getContext("2d", { willReadFrequently: !isRegion });
   ctx.drawImage(
     video,
     (w * r.x) / 1000,
@@ -459,6 +489,12 @@ async function media(kind, arg) {
     c.width,
     c.height,
   );
+  if (kind === "aim") return aim(grayFrame(c, ctx), arg);
+  if (kind === "frame")
+    shown = [
+      ...shown.slice(-2),
+      { ...grayFrame(c, ctx), at: performance.now() },
+    ];
   if (kind === "zoom") {
     // Draw subtle global 0-1000 coordinate rulers only on the zoomed inspection JPEG
     ctx.save();

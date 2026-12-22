@@ -16,9 +16,21 @@ const {
   toScreenPoint,
   summarizeStep,
 } = require("./desktop");
+const {
+  describeTwins,
+  landedOn,
+  snapPoint,
+  followPoint,
+  findInPicture,
+} = require("./targets");
 
 const CONFIRM_POLL_MS = 45;
 const FOCUS_SETTLE_MS = 80;
+// A busy page can draw a button a moment after the model asks for it.
+const APPEAR_TRIES = 3;
+const APPEAR_WAIT_MS = 350;
+const FOLLOW_TRIES = 5;
+const FOLLOW_WAIT_MS = 70;
 
 const defaultClock = {
   setInterval: (fn, ms) => setInterval(fn, ms),
@@ -69,8 +81,13 @@ function createActionGate({
   focusSettleMs = FOCUS_SETTLE_MS,
   getTree = () => null,
   setTree = () => {},
+  // What was on screen in the picture the model is answering about.
+  getSeenTree = null,
   readTree = async () => null,
   hitTest = async () => null,
+  reveal = async () => 0,
+  readText = async () => [],
+  aim: aimAt = async () => null,
   getActiveApp = () => "",
   getActiveTitle = () => "",
   getCursor = async () => null,
@@ -101,11 +118,21 @@ function createActionGate({
     { forceFreshTree = false, requireFreshTree = false } = {},
   ) {
     const resolvedStep = { ...step };
+    const isClick = ["click", "double_click", "right_click"].includes(
+      resolvedStep.action,
+    );
+    const byName =
+      isClick && (resolvedStep.match != null || resolvedStep.target != null);
+    // Windows reads take milliseconds, so named clicks always aim at where the
+    // element is now, not where it was when the model looked.
+    const rereads =
+      isClick && platform === "win32" && !localOnly && getSupportsFreshUi();
     const wantFresh =
       !localOnly &&
       getSupportsFreshUi() &&
-      (forceFreshTree || needsFreshUiTree(resolvedStep, platform));
+      (forceFreshTree || rereads || needsFreshUiTree(resolvedStep, platform));
     let tree = getTree();
+    const seenTree = getSeenTree ? getSeenTree() : tree;
     let freshTreeFailed = false;
     if (wantFresh) {
       let fresh = null;
@@ -122,37 +149,158 @@ function createActionGate({
       }
     }
 
+    const refresh = async (wait) => {
+      if (wait) await clock.sleep(wait);
+      const fresh = await readTree(bounds).catch(() => null);
+      if (!fresh) return;
+      tree = fresh;
+      setTree(fresh);
+    };
+    const find = () => {
+      const byTarget =
+        resolvedStep.target != null
+          ? resolveTarget(tree, resolvedStep.target)
+          : null;
+      if (!resolvedStep.match) return byTarget;
+      const found = resolveTargetByText(tree, resolvedStep.match, step);
+      // Both were given. The number settles which look-alike was meant.
+      if (found?.twins && found.twins.some((t) => t.id === step.target))
+        return byTarget;
+      return found || byTarget;
+    };
+
     let element = null;
     let point = null;
-    const isClick =
-      resolvedStep.action === "click" || resolvedStep.action === "double_click";
-    if (resolvedStep.match && isClick) {
-      element = resolveTargetByText(tree, resolvedStep.match);
-      if (element) {
-        resolvedStep.x = element.x;
-        resolvedStep.y = element.y;
-        resolvedStep.target = element.id;
-      }
-    }
-    if (!element && resolvedStep.target != null && isClick) {
-      element = resolveTarget(tree, resolvedStep.target);
-      if (element) {
-        resolvedStep.x = element.x;
-        resolvedStep.y = element.y;
-      }
-    }
-
     let hit = null;
-    if (isClick) {
+    let problem = null;
+    let how = "";
+    const guessed = step.x != null && step.y != null;
+    if (byName) {
+      element = find();
+      // It can exist further down the page. Bring it into view first.
+      if (!element && rereads && resolvedStep.match) {
+        const count = await reveal(resolvedStep.match, tree?.hwnd).catch(
+          () => 0,
+        );
+        if (count === 1) {
+          await refresh(200);
+          element = find();
+        }
+      }
+      // Games, canvases and remote desktops only have pixels. Read those.
+      if (!element && rereads && resolvedStep.match) {
+        const seen = findInPicture(
+          await readText(bounds).catch(() => []),
+          resolvedStep.match,
+          guessed ? step : null,
+        );
+        if (seen) {
+          resolvedStep.x = seen.x;
+          resolvedStep.y = seen.y;
+          how = "text";
+        }
+      }
+      for (
+        let i = 0;
+        !element && !how && rereads && !guessed && i < APPEAR_TRIES;
+        i++
+      ) {
+        await refresh(APPEAR_WAIT_MS);
+        element = find();
+      }
+      if (element?.twins) {
+        problem = {
+          by: "ambiguous",
+          message: describeTwins(resolvedStep.match, element),
+        };
+      } else if (!element && !how && !guessed && tree?.elements?.length) {
+        const wanted = resolvedStep.match
+          ? `"${resolvedStep.match}"`
+          : `#${resolvedStep.target}`;
+        problem = {
+          by: "missing",
+          message: `Did not click: ${wanted} is not on screen now. Read the updated screen, then scroll to it, search inside the app, or bring its window forward.`,
+        };
+      }
+    }
+    // Only a position to go by. Follow the content if the screen moved since
+    // the model looked, then settle on the control or icon it meant.
+    if (rereads && !element && !how && !problem && guessed) {
+      let same = followPoint(seenTree, tree, resolvedStep);
+      // Element lists lag behind a scroll by up to half a second. Asking what
+      // is at one point does not, so it has to name the same element.
+      for (let i = 0; i < FOLLOW_TRIES && same; i++) {
+        const spot = same.gone ? resolvedStep : same;
+        const live = await hitTest(bounds, toScreenPoint(bounds, spot)).catch(
+          () => null,
+        );
+        if (!same.gone && (!live?.hit?.rid || landedOn(same.el, live, tree)))
+          break;
+        await refresh(FOLLOW_WAIT_MS);
+        same = followPoint(seenTree, tree, resolvedStep);
+      }
+      // The element knows best. Pixels are for things that aren't elements.
+      const seen = same ? null : await aimAt(resolvedStep).catch(() => null);
+      if (same?.gone) {
+        problem = {
+          by: "missing",
+          message: `Did not click: ${same.gone.r} "${same.gone.t}" was at that spot, but the screen has changed since. Look at the new screen and choose again.`,
+        };
+      } else if (same?.moved || seen?.moved) {
+        const { x, y } = same || seen;
+        resolvedStep.x = x;
+        resolvedStep.y = y;
+        how = "moved";
+      } else if (seen?.changed) how = "changed";
+      const snapped = snapPoint(tree, resolvedStep, bounds);
+      const spot = snapped || seen?.icon;
+      if (spot) {
+        resolvedStep.x = spot.x;
+        resolvedStep.y = spot.y;
+        how ||= snapped ? "element" : "icon";
+        if (how === "changed" && snapped) how = "element";
+      }
+    }
+    const aim = async () => {
+      // A tab out of view has no place to point at, but can be switched to.
+      if (element?.offscreen) return;
+      if (element) {
+        resolvedStep.x = element.x;
+        resolvedStep.y = element.y;
+        if (element.id != null) resolvedStep.target = element.id;
+      }
       point =
         resolvedStep.x != null && resolvedStep.y != null
           ? toScreenPoint(bounds, resolvedStep)
           : fallbackCursor;
-      if (!localOnly && point) {
-        try {
-          hit = await hitTest(bounds, point);
-        } catch {
-          hit = null;
+      if (localOnly || !point) return;
+      hit = await hitTest(bounds, point).catch(() => null);
+    };
+    if (isClick && !problem) {
+      await aim();
+      if (
+        element &&
+        rereads &&
+        !element.offscreen &&
+        !landedOn(element, hit, tree)
+      ) {
+        // It moved, or something slid over it. Look again.
+        for (
+          let i = 0;
+          i < FOLLOW_TRIES && !landedOn(element, hit, tree);
+          i++
+        ) {
+          await refresh(FOLLOW_WAIT_MS);
+          const again = find();
+          if (again && !again.twins) element = again;
+          await aim();
+        }
+        if (!landedOn(element, hit, tree)) {
+          const other = hit?.hit;
+          problem = {
+            by: "covered",
+            message: `Did not click "${element.t}": ${hit?.app ? `[${hit.app}] ` : ""}${other.r} "${other.t}" is in front of it. Close or move what covers it, scroll, or bring the right window forward.`,
+          };
         }
       }
     }
@@ -169,7 +317,16 @@ function createActionGate({
       platform,
       terminalLine: terminalBuffer.getLine(scope),
     };
-    return { step: resolvedStep, point, hit, ctx, freshTreeFailed };
+    if (element?.id != null && isClick) resolvedStep.target = element.id;
+    return {
+      step: resolvedStep,
+      point,
+      hit,
+      ctx,
+      freshTreeFailed,
+      problem,
+      how,
+    };
   }
 
   function startConfirmMonitor(initialApp, tokenValid) {
@@ -242,6 +399,16 @@ function createActionGate({
       requireFreshTree: false,
     });
     if (!tokenValid()) throw Error("Cancelled");
+    if (pre.problem) {
+      log("target-" + pre.problem.by, { action: origStep.action });
+      return {
+        allowed: false,
+        by: pre.problem.by,
+        message: pre.problem.message,
+        hit: pre.hit,
+        step: pre.step,
+      };
+    }
 
     const verdict = evaluateStep(pre.step, pre.ctx);
     if (verdict.decision === "allow") {
@@ -250,6 +417,7 @@ function createActionGate({
         step: pre.step,
         hit: pre.hit,
         point: pre.point,
+        how: pre.how,
         ctx: pre.ctx,
         cursor: null,
         rechecked: false,
@@ -403,6 +571,7 @@ function createActionGate({
     }
 
     if (
+      fresh.problem ||
       targetFingerprint(fresh.step, fresh.ctx) !== verdict.targetFingerprint
     ) {
       log("safeguard-target-changed", {
@@ -424,6 +593,7 @@ function createActionGate({
       step: fresh.step,
       hit: fresh.hit,
       point: fresh.point,
+      how: fresh.how,
       ctx: fresh.ctx,
       cursor: afterCursor,
       rechecked: true,

@@ -164,6 +164,7 @@ function windows() {
   const active = lib.func("void *GetForegroundWindow()");
   const focus = lib.func("int SetForegroundWindow(void *)");
   const held = lib.func("int16_t GetAsyncKeyState(int)");
+  const metrics = lib.func("int GetSystemMetrics(int)");
   const winPid = lib.func(
     "uint32_t GetWindowThreadProcessId(void *, _Out_ uint32_t *pid)",
   );
@@ -301,6 +302,35 @@ function windows() {
     },
     move: (p) => {
       if (!move(p.x, p.y)) throw Error("Windows could not move the pointer.");
+    },
+    // Places the pointer and presses in one go, on the exact pixel. If the
+    // user moves the mouse in between, it tries again instead of missing.
+    async clickAt(p, button = "left", count = 1, settle = 24) {
+      const x = Math.round(p.x);
+      const y = Math.round(p.y);
+      const at = () => {
+        const now = { x: 0, y: 0 };
+        return getCursor(now) && now.x === x && now.y === y;
+      };
+      // Windows swaps the buttons back for left-handed mouse settings.
+      const right = (button === "right") !== !!metrics(23);
+      const [down, up] = right ? [8, 16] : [2, 4];
+      const events = Buffer.alloc(80 * count);
+      for (let i = 0; i < count; i++) {
+        events.writeUInt32LE(down, i * 80 + 20);
+        events.writeUInt32LE(up, i * 80 + 60);
+      }
+      // Buttons that react to the pointer need a moment before the press.
+      if (!move(x, y)) throw Error("Windows could not move the pointer.");
+      await new Promise((r) => setTimeout(r, settle));
+      for (let i = 0; i < 6; i++) {
+        if (!at()) move(x, y);
+        if (!at()) continue;
+        if (send(count * 2, events, 40) !== count * 2)
+          throw Error("Windows blocked input to this window.");
+        return true;
+      }
+      throw Error("Paused · The pointer moved off target");
     },
     mouseDown(p, button = "left") {
       if (!move(p.x, p.y)) throw Error("Windows could not move the pointer.");

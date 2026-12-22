@@ -1,221 +1,12 @@
-// Windows UI Automation (UIA), Win32 window management, and app discovery.
-// Gives Opensky on Windows the same grounding, Set-of-Marks, hit-testing,
-// window tiling, and arbitrary app launching that macOS gets from ax-tree/JXA.
+// Windows UI Automation (UIA), window management and app discovery. The helper
+// in app/win-uia.cs does the reading, so Windows gets the same grounding, hit
+// testing and window tiling that macOS gets from ax-tree and JXA.
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { execFile } = require("node:child_process");
-const { promisify } = require("node:util");
+const { spawn } = require("node:child_process");
 const { windowRect } = require("./desktop");
-
-const exec = promisify(execFile);
-
-const uiaTreeScript = `
-param([int]$BX, [int]$BY, [int]$BW, [int]$BH, [string]$TargetApp)
-$ErrorActionPreference = 'SilentlyContinue'
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-
-Add-Type -TypeDefinition @"
-using System;
-using System.Runtime.InteropServices;
-public static class WinUiaFg {
-  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
-}
-"@
-
-function Norm([double]$v, [double]$origin, [double]$size) {
-  if ($size -le 0) { return 0 }
-  return [int][Math]::Max(0, [Math]::Min(1000, [Math]::Round(($v - $origin) * 1000.0 / $size)))
-}
-
-function MapRole([string]$ct) {
-  switch ($ct) {
-    'ControlType.Button' { 'button' }
-    'ControlType.SplitButton' { 'button' }
-    'ControlType.Hyperlink' { 'link' }
-    'ControlType.TabItem' { 'tab' }
-    'ControlType.MenuItem' { 'menuitem' }
-    'ControlType.Edit' { 'input' }
-    'ControlType.Document' { 'textarea' }
-    'ControlType.ComboBox' { 'combobox' }
-    'ControlType.CheckBox' { 'checkbox' }
-    'ControlType.RadioButton' { 'radio' }
-    'ControlType.ListItem' { 'listitem' }
-    'ControlType.TreeItem' { 'treeitem' }
-    default { 'control' }
-  }
-}
-
-$root = [System.Windows.Automation.AutomationElement]::RootElement
-$win = $null
-$procName = ''
-
-if ($TargetApp) {
-  $want = $TargetApp.ToLower()
-  $procs = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and ($_.ProcessName.ToLower() -eq $want -or $_.MainWindowTitle.ToLower().Contains($want) -or $_.ProcessName.ToLower().Contains($want)) } | Select-Object -First 1
-  if ($procs) {
-    $win = [System.Windows.Automation.AutomationElement]::FromHandle($procs.MainWindowHandle)
-    $procName = $procs.ProcessName
-  }
-}
-if (-not $win) {
-  $hwnd = [WinUiaFg]::GetForegroundWindow()
-  if ($hwnd -ne [IntPtr]::Zero) {
-    $win = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
-    [uint32]$pidVal = 0
-    [void][WinUiaFg]::GetWindowThreadProcessId($hwnd, [ref]$pidVal)
-    if ($pidVal -gt 0) {
-      $p = Get-Process -Id $pidVal
-      if ($p) { $procName = $p.ProcessName }
-    }
-  }
-}
-if (-not $win) {
-  'null'
-  exit 0
-}
-
-$winTitle = $win.Current.Name
-if ($winTitle -eq 'Opensky' -or $winTitle -eq 'Opensky Overlay') {
-  'null'
-  exit 0
-}
-
-$interactiveTypes = @(
-  [System.Windows.Automation.ControlType]::Button,
-  [System.Windows.Automation.ControlType]::SplitButton,
-  [System.Windows.Automation.ControlType]::Hyperlink,
-  [System.Windows.Automation.ControlType]::TabItem,
-  [System.Windows.Automation.ControlType]::MenuItem,
-  [System.Windows.Automation.ControlType]::Edit,
-  [System.Windows.Automation.ControlType]::ComboBox,
-  [System.Windows.Automation.ControlType]::CheckBox,
-  [System.Windows.Automation.ControlType]::RadioButton,
-  [System.Windows.Automation.ControlType]::ListItem,
-  [System.Windows.Automation.ControlType]::TreeItem
-)
-$conds = $interactiveTypes | ForEach-Object { New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, $_) }
-$orCond = New-Object System.Windows.Automation.OrCondition($conds)
-$found = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $orCond)
-
-$elements = New-Object System.Collections.ArrayList
-$tabs = New-Object System.Collections.ArrayList
-$url = ''
-$offAbove = 0
-$offBelow = 0
-
-$limit = [Math]::Min($found.Count, 350)
-for ($i = 0; $i -lt $limit; $i++) {
-  $el = $found.Item($i)
-  $cur = $el.Current
-  if ($cur.IsOffscreen) {
-    $rect = $cur.BoundingRectangle
-    if ($rect.Height -gt 0 -and -not [Double]::IsInfinity($rect.Y)) {
-      if ($rect.Y -lt $BY) { $offAbove++ }
-      elseif ($rect.Y -gt ($BY + $BH)) { $offBelow++ }
-    }
-    continue
-  }
-  $name = ($cur.Name -replace '\\s+', ' ').Trim()
-  $ct = $cur.ControlType.ProgrammaticName
-  if ($ct -eq 'ControlType.TabItem' -and $name) {
-    if ($tabs.Count -lt 16) { [void]$tabs.Add($name.Substring(0, [Math]::Min($name.Length, 80))) }
-  }
-  if (-not $url -and $ct -eq 'ControlType.Edit' -and ($name -match 'address|search with|location|url')) {
-    try {
-      $vp = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
-      if ($vp -and $vp.Current.Value -match '^(https?://|[a-z0-9-]+\\.[a-z]{2,})') {
-        $url = $vp.Current.Value.Substring(0, [Math]::Min($vp.Current.Value.Length, 160))
-      }
-    } catch {}
-  }
-  if (-not $name -and $ct -ne 'ControlType.Edit' -and $ct -ne 'ControlType.ComboBox') { continue }
-  $r = $cur.BoundingRectangle
-  if ([Double]::IsInfinity($r.X) -or [Double]::IsNaN($r.X) -or $r.Width -lt 4 -or $r.Height -lt 4) { continue }
-  $cx = $r.X + ($r.Width / 2.0)
-  $cy = $r.Y + ($r.Height / 2.0)
-  if ($cx -lt $BX -or $cx -gt ($BX + $BW) -or $cy -lt $BY -or $cy -gt ($BY + $BH)) { continue }
-  $role = MapRole $ct
-  if ($elements.Count -ge 85) { break }
-  [void]$elements.Add(@{
-    r = $role
-    t = $name.Substring(0, [Math]::Min($name.Length, 90))
-    x = (Norm $cx $BX $BW)
-    y = (Norm $cy $BY $BH)
-    w = [Math]::Max(1, [int][Math]::Round($r.Width * 1000.0 / $BW))
-    h = [Math]::Max(1, [int][Math]::Round($r.Height * 1000.0 / $BH))
-  })
-}
-
-$focusedObj = $null
-$fe = [System.Windows.Automation.AutomationElement]::FocusedElement
-if ($fe) {
-  $fc = $fe.Current
-  $fr = $fc.BoundingRectangle
-  if (-not [Double]::IsInfinity($fr.X) -and $fr.Width -gt 0 -and $fr.Height -gt 0) {
-    $focusedObj = @{
-      r = (MapRole $fc.ControlType.ProgrammaticName)
-      t = (($fc.Name -replace '\\s+', ' ').Trim()).Substring(0, [Math]::Min((($fc.Name -replace '\\s+', ' ').Trim()).Length, 80))
-      x = (Norm ($fr.X + $fr.Width / 2.0) $BX $BW)
-      y = (Norm ($fr.Y + $fr.Height / 2.0) $BY $BH)
-    }
-  }
-}
-
-$result = @{
-  app = $procName
-  window = $winTitle
-  url = $url
-  tabs = @($tabs)
-  focused = $focusedObj
-  elements = @($elements)
-  offscreenAbove = $offAbove
-  offscreenBelow = $offBelow
-}
-$result | ConvertTo-Json -Compress -Depth 4
-`.trim();
-
-const uiaHitScript = `
-param([int]$BX, [int]$BY, [int]$BW, [int]$BH, [int]$PX, [int]$PY)
-$ErrorActionPreference = 'SilentlyContinue'
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-$pt = New-Object System.Windows.Point($PX, $PY)
-$el = [System.Windows.Automation.AutomationElement]::FromPoint($pt)
-if (-not $el) { 'null'; exit 0 }
-$cur = $el.Current
-$rect = $cur.BoundingRectangle
-$role = switch ($cur.ControlType.ProgrammaticName) {
-  'ControlType.Button' { 'button' }
-  'ControlType.Hyperlink' { 'link' }
-  'ControlType.TabItem' { 'tab' }
-  'ControlType.MenuItem' { 'menuitem' }
-  'ControlType.Edit' { 'input' }
-  'ControlType.Document' { 'textarea' }
-  'ControlType.ComboBox' { 'combobox' }
-  'ControlType.Text' { 'statictext' }
-  default { ($cur.ControlType.ProgrammaticName -replace '^ControlType\\.', '').ToLower() }
-}
-$appName = ''
-if ($cur.ProcessId -gt 0) {
-  $p = Get-Process -Id $cur.ProcessId
-  if ($p) { $appName = $p.ProcessName }
-}
-$cx = if (-not [Double]::IsInfinity($rect.X) -and $BW -gt 0) { [int][Math]::Round((($rect.X + $rect.Width / 2.0) - $BX) * 1000.0 / $BW) } else { 0 }
-$cy = if (-not [Double]::IsInfinity($rect.Y) -and $BH -gt 0) { [int][Math]::Round((($rect.Y + $rect.Height / 2.0) - $BY) * 1000.0 / $BH) } else { 0 }
-$name = ($cur.Name -replace '\\s+', ' ').Trim()
-@{
-  app = $appName
-  hit = @{
-    r = $role
-    t = $name.Substring(0, [Math]::Min($name.Length, 80))
-    x = $cx
-    y = $cy
-  }
-} | ConvertTo-Json -Compress -Depth 3
-`.trim();
+const { arrangeTree } = require("./targets");
 
 function parseJsonObject(stdout) {
   const raw = String(stdout || "").trim();
@@ -228,25 +19,151 @@ function parseJsonObject(stdout) {
   }
 }
 
-async function readWinUiTree(bounds, targetApp = "") {
+// The helper compiles once and then answers in milliseconds. PowerShell reads
+// its source and every request from stdin, so nothing chosen by the model is
+// ever part of a command.
+class UiaHelper {
+  constructor({ launch = launchHelper, startTimeout = 12000 } = {}) {
+    this.launch = launch;
+    this.startTimeout = startTimeout;
+    this.next = 1;
+    this.waiting = new Map();
+    this.failures = 0;
+  }
+  start() {
+    if (this.ready) return this.ready;
+    if (this.failures >= 4) return Promise.reject(Error("UI reader is off."));
+    const child = (this.child = this.launch());
+    let text = "";
+    this.ready = new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => this.drop(child, "did not start"),
+        this.startTimeout,
+      );
+      this.settleStart = (error) => {
+        clearTimeout(timer);
+        if (error) reject(error);
+        else resolve();
+      };
+    });
+    this.ready.catch(() => {});
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      text += chunk;
+      let end;
+      while ((end = text.indexOf("\n")) >= 0) {
+        const message = parseJsonObject(text.slice(0, end));
+        text = text.slice(end + 1);
+        if (!message) continue;
+        if (message.ready) {
+          this.settleStart?.();
+          continue;
+        }
+        const entry = this.waiting.get(message.id);
+        if (!entry) continue;
+        this.waiting.delete(message.id);
+        clearTimeout(entry.timer);
+        this.failures = 0;
+        if (message.error) entry.reject(Error(message.error));
+        else entry.resolve(message.result ?? null);
+      }
+    });
+    child.stdin.on("error", () => {});
+    child.on("error", (e) => this.drop(child, e.message));
+    child.on("exit", () => this.drop(child, "stopped"));
+    return this.ready;
+  }
+  drop(child, reason) {
+    if (this.child !== child) return;
+    this.failures++;
+    this.child = this.ready = null;
+    const error = Error("UI reader " + reason);
+    this.settleStart?.(error);
+    for (const entry of this.waiting.values()) {
+      clearTimeout(entry.timer);
+      entry.reject(error);
+    }
+    this.waiting.clear();
+    try {
+      child.kill();
+    } catch {}
+  }
+  async ask(request, timeout) {
+    await this.start();
+    const child = this.child;
+    if (!child) throw Error("UI reader stopped");
+    const id = this.next++;
+    return new Promise((resolve, reject) => {
+      // A frozen app can block UI Automation forever. Replace the helper.
+      const timer = setTimeout(() => {
+        this.drop(child, "timed out");
+        this.start().catch(() => {});
+      }, timeout);
+      this.waiting.set(id, { resolve, reject, timer });
+      child.stdin.write(JSON.stringify({ ...request, id }) + "\n");
+    });
+  }
+  close() {
+    const child = this.child;
+    if (!child) return;
+    this.drop(child, "closed");
+    this.failures = 0;
+  }
+}
+
+function launchHelper() {
+  const code = fs.readFileSync(path.join(__dirname, "win-uia.cs"), "utf8");
+  const child = spawn(
+    "powershell.exe",
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-Command",
+      "Add-Type -AssemblyName System.Runtime.WindowsRuntime;$c=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadLine()));" +
+        "Add-Type -TypeDefinition $c -ReferencedAssemblies UIAutomationClient,UIAutomationTypes,WindowsBase,System.Web.Extensions,System.Drawing,System.Runtime.WindowsRuntime;" +
+        "[SkyUia]::Run()",
+    ],
+    { windowsHide: true, stdio: ["pipe", "pipe", "ignore"] },
+  );
+  child.stdin.write(Buffer.from(code).toString("base64") + "\n");
+  child.unref();
+  for (const pipe of [child.stdin, child.stdout]) pipe.unref?.();
+  return child;
+}
+
+const helper = new UiaHelper();
+const warmWinUi = () =>
+  process.platform === "win32"
+    ? helper.start().catch(() => {})
+    : Promise.resolve();
+const closeWinUi = () => helper.close();
+const area = (bounds) => ({
+  x: Math.round(bounds.x || 0),
+  y: Math.round(bounds.y || 0),
+  w: Math.round(bounds.width || 1920),
+  h: Math.round(bounds.height || 1080),
+  self: process.pid,
+});
+
+// Bounds and points are physical pixels. Results use 0 to 1000.
+async function readWinUiTree(bounds, targetApp = "", options = {}) {
   if (process.platform !== "win32" || !bounds) return null;
   try {
-    const { stdout } = await exec(
-      "powershell.exe",
-      [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        uiaTreeScript,
-        String(Math.round(bounds.x || 0)),
-        String(Math.round(bounds.y || 0)),
-        String(Math.round(bounds.width || 1920)),
-        String(Math.round(bounds.height || 1080)),
-        String(targetApp || ""),
-      ],
-      { timeout: 2200, maxBuffer: 2 * 1024 * 1024, windowsHide: true },
+    const tree = await helper.ask(
+      {
+        op: "tree",
+        ...area(bounds),
+        app: String(targetApp || ""),
+        hwnd: options.hwnd || 0,
+        // Our own windows only count when one is asked for by handle.
+        ...(options.hwnd ? { self: 0 } : {}),
+        budget: 1500,
+      },
+      options.timeout || 3500,
     );
-    return parseJsonObject(stdout);
+    return tree && arrangeTree(tree);
   } catch {
     return null;
   }
@@ -255,108 +172,56 @@ async function readWinUiTree(bounds, targetApp = "") {
 async function hitTestWinUi(bounds, point) {
   if (process.platform !== "win32" || !bounds || !point) return null;
   try {
-    const { stdout } = await exec(
-      "powershell.exe",
-      [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        uiaHitScript,
-        String(Math.round(bounds.x || 0)),
-        String(Math.round(bounds.y || 0)),
-        String(Math.round(bounds.width || 1920)),
-        String(Math.round(bounds.height || 1080)),
-        String(Math.round(point.x)),
-        String(Math.round(point.y)),
-      ],
-      { timeout: 1000, maxBuffer: 256 * 1024, windowsHide: true },
+    return await helper.ask(
+      {
+        op: "hit",
+        ...area(bounds),
+        px: Math.round(point.x),
+        py: Math.round(point.y),
+      },
+      1200,
     );
-    return parseJsonObject(stdout);
   } catch {
     return null;
   }
 }
 
-const winWindowScript = `
-param([string]$Mode, [int]$X, [int]$Y, [int]$W, [int]$H, [string]$TargetApp)
-$ErrorActionPreference = 'Stop'
-Add-Type -TypeDefinition @"
-using System;
-using System.Runtime.InteropServices;
-public static class WinTile {
-  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
-  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
-}
-"@
-$hwnd = [IntPtr]::Zero
-$label = 'window'
-if ($TargetApp) {
-  $want = $TargetApp.ToLower()
-  $p = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and ($_.ProcessName.ToLower() -eq $want -or $_.MainWindowTitle.ToLower().Contains($want) -or $_.ProcessName.ToLower().Contains($want)) } | Select-Object -First 1
-  if (-not $p) {
-    Write-Output "App not running: $TargetApp"
-    exit 0
+const quietly = async (request, timeout, fallback) => {
+  if (process.platform !== "win32") return fallback;
+  try {
+    return (await helper.ask(request, timeout)) ?? fallback;
+  } catch {
+    return fallback;
   }
-  $hwnd = $p.MainWindowHandle
-  $label = $p.ProcessName
-} else {
-  $hwnd = [WinTile]::GetForegroundWindow()
-  if ($hwnd -eq [IntPtr]::Zero) {
-    Write-Output "No active window"
-    exit 0
-  }
-}
-if ($Mode -eq 'hide') {
-  [void][WinTile]::ShowWindow($hwnd, 0)
-  Write-Output "Hid $label"
-} elseif ($Mode -eq 'minimize') {
-  [void][WinTile]::ShowWindow($hwnd, 6)
-  Write-Output "Minimized $label"
-} elseif ($Mode -eq 'maximize') {
-  [void][WinTile]::ShowWindow($hwnd, 3)
-  [void][WinTile]::SetForegroundWindow($hwnd)
-  Write-Output "Maximized $label"
-} else {
-  [void][WinTile]::ShowWindow($hwnd, 9)
-  [void][WinTile]::SetWindowPos($hwnd, [IntPtr]::Zero, $X, $Y, $W, $H, 0x0040)
-  [void][WinTile]::SetForegroundWindow($hwnd)
-  Write-Output "Arranged $label"
-}
-`.trim();
+};
+// Switches to one exact tab without moving the pointer. False if it can't.
+const selectWinUi = (rid) => quietly({ op: "select", rid }, 2000, false);
+// Scrolls an item that exists further down into view. Returns how many exist.
+const revealWinUi = (label, hwnd = 0) =>
+  quietly({ op: "reveal", label: String(label), hwnd }, 3000, 0);
+// Lines of [word, left, top, width, height] read from the picture itself.
+const readWinText = (bounds) =>
+  quietly({ op: "read", ...area(bounds) }, 5000, []);
 
-async function runWinWindow(s, workArea) {
+async function runWinWindow(s, workArea, toPhysical = (rect) => rect) {
   if (process.platform !== "win32")
     return "Window tiling is not supported on this platform.";
   const preset = s.preset || s.text || "";
-  const appName = s.app || "";
   let mode = "bounds";
   let rect = { x: 0, y: 0, width: 800, height: 600 };
-  if (preset === "hide" || preset === "minimize" || preset === "maximize") {
-    mode = preset;
-  } else {
+  if (["hide", "minimize", "maximize", "focus"].includes(preset)) mode = preset;
+  else {
     rect = windowRect(s, workArea);
     if (!rect) return "Unsupported window action";
+    rect = toPhysical(rect);
   }
   try {
-    const { stdout } = await exec(
-      "powershell.exe",
-      [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        winWindowScript,
-        mode,
-        String(Math.round(rect.x)),
-        String(Math.round(rect.y)),
-        String(Math.round(rect.width)),
-        String(Math.round(rect.height)),
-        appName,
-      ],
-      { timeout: 2500, maxBuffer: 64 * 1024, windowsHide: true },
+    return (
+      (await helper.ask(
+        { op: "window", mode, ...area(rect), app: String(s.app || "") },
+        2500,
+      )) || "Arranged window"
     );
-    return (stdout || "").trim() || "Arranged window";
   } catch {
     return "Could not arrange window.";
   }
@@ -475,8 +340,14 @@ function findWinApp(name, dirs = defaultWinShortcutDirs()) {
 }
 
 module.exports = {
+  UiaHelper,
+  warmWinUi,
+  closeWinUi,
   readWinUiTree,
   hitTestWinUi,
+  selectWinUi,
+  revealWinUi,
+  readWinText,
   runWinWindow,
   findWinApp,
   collectWinShortcuts,

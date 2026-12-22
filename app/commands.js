@@ -116,6 +116,7 @@ const actions = [
   "wait",
 ];
 const windowPresets = [
+  "focus",
   "left",
   "right",
   "top",
@@ -233,14 +234,14 @@ const tool = {
             target: {
               type: "integer",
               minimum: 1,
-              maximum: 200,
+              maximum: 2000,
               description:
                 "Optional numbered UI element ID (#1, #2, ...) from [Desktop Context] / frame tags for click, double_click, right_click, move, or scroll.",
             },
             match: {
               type: "string",
               description:
-                "Preferred over target: exact or partial visible label text (e.g. 'Everything I Hate About T3 Code', 'Message EC2', 'Submit message') for click, double_click, right_click, move, or scroll. Avoids off-by-one #id mistakes.",
+                "Preferred over target: exact or partial visible label text (e.g. 'Everything I Hate About T3 Code', 'Message EC2', 'Submit message') for click, double_click, right_click, move, or scroll. Avoids off-by-one #id mistakes. Write the label in the language shown on screen. When several rows have the same button, add words from its row (e.g. 'Delete invoice.pdf').",
             },
             dy: {
               type: "integer",
@@ -551,7 +552,7 @@ function validate(steps) {
     if (s.target == null && Number.isInteger(s.element)) s.target = s.element;
     if (
       s.target != null &&
-      (!Number.isInteger(s.target) || s.target < 1 || s.target > 200)
+      (!Number.isInteger(s.target) || s.target < 1 || s.target > 2000)
     )
       throw Error("Invalid target");
     const { x, y, w, h, x2, y2 } = s;

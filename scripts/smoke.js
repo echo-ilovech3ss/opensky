@@ -576,6 +576,8 @@ app
         logTiming("Compact voice " + phase, bounds);
       };
       await assertCompact("connecting");
+      // The connection starts a moment after the compact bar appears.
+      for (let i = 0; i < 40 && !finishVoiceConnection; i++) await wait(50);
       assert.equal(typeof finishVoiceConnection, "function");
       finishVoiceConnection();
       await run("window.pendingVoice");
@@ -703,10 +705,7 @@ app
       'document.documentElement.lang==="ko" && $("micPerm").textContent==="설정 ↗"',
     );
     assert.equal(await run('$("micRow").hidden'), false);
-    assert.equal(
-      await run('$("prompt").placeholder'),
-      "Opensky에 무엇을 할지 알려주세요…",
-    );
+    assert.equal(await run('$("prompt").placeholder'), "컴퓨터 제어");
     assert.equal(
       await run(
         '$("provider").querySelector("option[value=custom]").textContent',
