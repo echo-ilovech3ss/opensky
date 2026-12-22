@@ -4,6 +4,7 @@ const { setTimeout: delay } = require("node:timers/promises");
 const { validate, local } = require("./commands");
 const { readLabel } = require("./pointing");
 const { isLoud } = require("./speech");
+const { pendingClick } = require("./closeup");
 const { google, router } = require("./gemini-wire");
 const { liveModels } = require("./providers");
 const {
@@ -698,6 +699,7 @@ class Gemini {
       if (turn.pending) return;
       if (this.hearing) this.finishUtterance(turn);
       if (this.turn !== turn) return;
+      if (this.nothingYet(turn)) return this.waitForAnswer(turn);
       if (this.task.undeliveredSteering().length) {
         // A follow-up answer would be stale once the new input is applied.
         turn.audio = [];
@@ -734,6 +736,30 @@ class Gemini {
       this.done(turn.reply.trim() || "Done");
       this.renewIfIdle();
     }
+  }
+  // The end of the previous answer can arrive after a new request was sent.
+  // It must not end the new one before the model has even started on it.
+  nothingYet(turn) {
+    return (
+      !!turn.request?.trim() &&
+      !turn.rounds &&
+      !turn.pending &&
+      !turn.voiced &&
+      !turn.audio?.length &&
+      !turn.reply.trim()
+    );
+  }
+  waitForAnswer(turn) {
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => {
+      if (this.turn !== turn || this.closed) return;
+      if (!this.nothingYet(turn)) return this.deadline(turn);
+      this.task.finish();
+      turn.controller.abort();
+      this.turn = null;
+      this.done("No answer came back. Please ask again.");
+      this.renewIfIdle();
+    }, 8000);
   }
   renewIfIdle() {
     if (!this.renew || this.turn || this.speaking || this.closed) return;
@@ -1082,18 +1108,25 @@ class Gemini {
         )
           throw Error("Invalid Gemini Live tool call.");
         ids.add(c.id);
-        return validate(c.args?.steps);
+        // Too far or too precise is still a clear wish to scroll.
+        const steps = c.args?.steps;
+        if (Array.isArray(steps))
+          for (const step of steps)
+            if (step?.action === "scroll" && Number.isFinite(step.dy))
+              step.dy = Math.max(-3000, Math.min(3000, Math.round(step.dy)));
+        return validate(steps);
       });
     } catch (err) {
       const msg = err?.message || "Invalid tool arguments";
       this.log?.("tool-validation-error", { msg, calls });
       if (
-        /^Invalid (text|position|region|shape|widget|drag|color|size|variant|font|duration|frames|repeat|drawing|target|modifiers)/.test(
-          msg,
-        ) &&
-        ids.size === calls.length
+        // The model can correct any bad step. Only a broken call can't be
+        // answered.
+        ids.size === calls.length &&
+        msg !== "Invalid Gemini Live tool call."
       ) {
         for (const id of ids) this.seen.add(id);
+        turn.rounds += calls.length;
         const progress = this.task.active ? this.task.context() : "";
         const hint =
           msg === "Invalid region"
@@ -1172,7 +1205,15 @@ class Gemini {
     // updated screen arrives. Don't apply an identical input twice.
     const repeat =
       batches.flat().some((s) => s.action !== "wait") &&
-      isDeepStrictEqual(turn.previous, batches);
+      isDeepStrictEqual(turn.previous, batches) &&
+      // Scrolling on, or pressing a key again, is progress as long as the
+      // screen keeps changing.
+      !(
+        turn.previousFrame !== this.screen.previous &&
+        batches
+          .flat()
+          .every((s) => ["scroll", "press", "wait"].includes(s.action))
+      );
     if (
       repeat &&
       !single &&
@@ -1192,6 +1233,7 @@ class Gemini {
       return;
     }
     turn.previous = batches;
+    turn.previousFrame = this.screen.previous;
     turn.skipped = repeat;
     turn.pending = ids;
     turn.toolTurn = this.direct;
@@ -1239,6 +1281,8 @@ class Gemini {
           this.confirmHighlighted = true;
         }
         if (!skip) {
+          // The model was asked to send this very click again to confirm it.
+          if (String(output ?? "").includes(pendingClick)) turn.previous = null;
           this.recordHistory?.(turn.request || "", input, output || "");
           this.task.record(input, output || "Executed");
         }

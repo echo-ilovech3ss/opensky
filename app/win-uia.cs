@@ -195,25 +195,41 @@ public static class SkyUia {
   }
 
   // Scrolls an item with this name into view when it exists further down.
+  // "Edit invoice.pdf" can be a button called Edit in the row invoice.pdf, so
+  // the label without its first or last word also counts when it is unique.
   static object Reveal(Dictionary<string, object> q) {
     string want = Clean(S(q, "label"), 200).ToLowerInvariant();
     IntPtr front = I(q, "hwnd") != 0 ? new IntPtr(I(q, "hwnd")) : GetForegroundWindow();
     if (want == "") return 0;
-    List<Condition> kinds = new List<Condition>();
+    List<string> wants = new List<string> { want };
+    int first = want.IndexOf(' '), last = want.LastIndexOf(' ');
+    if (first > 0) { wants.Add(want.Substring(first + 1)); wants.Add(want.Substring(0, last)); }
+    List<Condition> kinds = new List<Condition> { new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text) };
     foreach (int id in Interactive) kinds.Add(new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.LookupById(id)));
     Condition hidden = new AndCondition(new OrCondition(kinds.ToArray()), new PropertyCondition(AutomationElement.IsOffscreenProperty, true));
-    List<AutomationElement> same = new List<AutomationElement>(), like = new List<AutomationElement>();
+    List<KeyValuePair<string, AutomationElement>> all = new List<KeyValuePair<string, AutomationElement>>();
     using (Cache().Activate())
-      foreach (AutomationElement e in AutomationElement.FromHandle(front).FindAll(TreeScope.Descendants, hidden)) {
-        string name = Clean(e.Cached.Name, 200).ToLowerInvariant();
-        if (name == want) same.Add(e); else if (want.Length > 2 && name.StartsWith(want)) like.Add(e);
+      foreach (AutomationElement e in AutomationElement.FromHandle(front).FindAll(TreeScope.Descendants, hidden))
+        all.Add(new KeyValuePair<string, AutomationElement>(Clean(e.Cached.Name, 200).ToLowerInvariant(), e));
+    for (int k = 0; k < wants.Count; k++) {
+      List<AutomationElement> same = new List<AutomationElement>(), like = new List<AutomationElement>();
+      foreach (KeyValuePair<string, AutomationElement> item in all) {
+        if (item.Key == wants[k]) {
+          // A control and the text inside it are one place.
+          bool text = item.Value.Cached.ControlType == ControlType.Text;
+          if (!text || same.Count == 0) same.Add(item.Value);
+          else if (same[same.Count - 1].Cached.ControlType == ControlType.Text) same.Add(item.Value);
+        } else if (k == 0 && want.Length > 2 && item.Key.StartsWith(want)) like.Add(item.Value);
       }
-    List<AutomationElement> pick = same.Count > 0 ? same : like;
-    if (pick.Count != 1) return pick.Count;
-    object p;
-    if (!pick[0].TryGetCurrentPattern(ScrollItemPattern.Pattern, out p)) return 0;
-    ((ScrollItemPattern)p).ScrollIntoView();
-    return 1;
+      List<AutomationElement> pick = same.Count > 0 ? same : like;
+      if (pick.Count == 0) continue;
+      if (pick.Count > 1) return pick.Count;
+      object p;
+      if (!pick[0].TryGetCurrentPattern(ScrollItemPattern.Pattern, out p)) return 0;
+      ((ScrollItemPattern)p).ScrollIntoView();
+      return 1;
+    }
+    return 0;
   }
 
   // Reads words from the picture, for games, canvases and remote desktops that

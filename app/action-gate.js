@@ -74,6 +74,9 @@ function formatStoppedBatchMessage(message, skippedSteps = []) {
   return `${message} Stopped batch; skipped remaining step(s): ${skipped.join(", ")}.`;
 }
 
+// Numbers from here on belong to drawn shapes, not to elements.
+const FIRST_SHAPE = 2001;
+
 function createActionGate({
   clock = defaultClock,
   platform = process.platform,
@@ -86,6 +89,10 @@ function createActionGate({
   readTree = async () => null,
   hitTest = async () => null,
   reveal = async () => 0,
+  // Shows the model an unnamed spot before the first click on it.
+  closeup = async () => "",
+  // Looks again for a numbered shape that is only pixels.
+  findShape = async () => null,
   readText = async () => [],
   aim: aimAt = async () => null,
   getActiveApp = () => "",
@@ -118,6 +125,19 @@ function createActionGate({
     { forceFreshTree = false, requireFreshTree = false } = {},
   ) {
     const resolvedStep = { ...step };
+    let shape = null;
+    let shapeId = 0;
+    if (step.target >= FIRST_SHAPE) {
+      shapeId = step.target;
+      delete resolvedStep.target;
+      delete resolvedStep.match;
+      shape = await findShape(shapeId).catch(() => null);
+      if (shape) {
+        resolvedStep.x = shape.x;
+        resolvedStep.y = shape.y;
+        resolvedStep.shape = shapeId;
+      }
+    }
     const isClick = ["click", "double_click", "right_click"].includes(
       resolvedStep.action,
     );
@@ -173,8 +193,13 @@ function createActionGate({
     let point = null;
     let hit = null;
     let problem = null;
-    let how = "";
-    const guessed = step.x != null && step.y != null;
+    let how = shape ? "shape" : "";
+    const guessed = resolvedStep.x != null && resolvedStep.y != null;
+    if (shapeId && !shape)
+      problem = {
+        by: "missing",
+        message: `Did not ${step.action}: shape #${shapeId} is not there now, or it looks different. Look at the updated picture and list, and use the new number.`,
+      };
     if (byName) {
       element = find();
       // It can exist further down the page. Bring it into view first.
@@ -326,6 +351,7 @@ function createActionGate({
       freshTreeFailed,
       problem,
       how,
+      bare: rereads && guessed && !element && !shape,
     };
   }
 
@@ -408,6 +434,24 @@ function createActionGate({
         hit: pre.hit,
         step: pre.step,
       };
+    }
+
+    const unnamed =
+      pre.bare &&
+      ["", "icon", "changed", "moved"].includes(pre.how) &&
+      !pre.ctx.element &&
+      !pre.hit?.hit?.t;
+    if (unnamed) {
+      const message = await closeup(pre.step, pre.how);
+      if (!tokenValid()) throw Error("Cancelled");
+      if (message)
+        return {
+          allowed: false,
+          by: "closeup",
+          message,
+          hit: pre.hit,
+          step: pre.step,
+        };
     }
 
     const verdict = evaluateStep(pre.step, pre.ctx);
@@ -621,7 +665,17 @@ function createActionGate({
       runStep,
     },
   ) {
-    const list = Array.isArray(steps) ? steps : [];
+    // "type into #4" means clicking there first. Without that the text would
+    // go wherever the keyboard happened to be.
+    const list = (Array.isArray(steps) ? steps : []).flatMap((s) => {
+      if (s?.action !== "type" || (s.target == null && s.match == null))
+        return [s];
+      const { target, match, x, y, ...type } = s;
+      const place = Object.fromEntries(
+        Object.entries({ target, match, x, y }).filter(([, v]) => v != null),
+      );
+      return [{ action: "click", ...place }, type];
+    });
     for (let i = 0; i < list.length; i++) {
       const orig = list[i];
       if (!tokenValid()) throw Error("Cancelled");

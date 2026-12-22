@@ -12,7 +12,11 @@ const {
 } = require("../app/targets");
 const { shift, mark } = require("../app/steady");
 const { createActionGate } = require("../app/action-gate");
-const { formatUiContext, buildFrameMarks } = require("../app/desktop");
+const {
+  formatUiContext,
+  buildFrameMarks,
+  clickNote,
+} = require("../app/desktop");
 const { UiaHelper } = require("../app/win-ui");
 
 const bounds = { x: 0, y: 0, width: 1000, height: 1000 };
@@ -290,4 +294,95 @@ test("the Windows reader restarts after a freeze and gives up on a broken one", 
     await broken.ask({ op: "tree" }, 5).catch(() => {});
   assert.ok(started <= 5, "does not restart forever");
   broken.close();
+});
+
+test("the model is told which row a repeated button belongs to", () => {
+  const tree = files(12);
+  assert.match(
+    formatUiContext(tree),
+    /button "Delete" in the row "file-9\.pdf" \(500,280\)/,
+  );
+  const hit = { app: "browser", hit: tree.elements[4] };
+  assert.match(
+    clickNote({ action: "click", x: 500, y: 180 }, { hit, ctx: {} }, tree),
+    /in the row "file-4\.pdf"/,
+  );
+  const single = make([el("button", "Save", 100, 100)]);
+  assert.doesNotMatch(formatUiContext(single), /in the row/);
+  const pixels = { hit: { app: "game", hit: null }, how: "text", ctx: {} };
+  assert.match(
+    clickNote({ action: "click", match: "Play", x: 1, y: 1 }, pixels, tree),
+    /Clicked the words "Play".*Do not click again/,
+  );
+});
+
+test("typing into a target clicks it first, and never types elsewhere", async () => {
+  const tree = make([el("input", "Search files", 200, 50)]);
+  const go = async (steps) => {
+    const done = [];
+    await gateFor([tree]).runBatch(steps, {
+      bounds,
+      isTokenValid: () => true,
+      runStep: async (s) => void done.push(`${s.action} ${s.x ?? s.text}`),
+    });
+    return done;
+  };
+  assert.deepEqual(
+    await go([{ action: "type", text: "hi", match: "Search files" }]),
+    ["click 200", "type hi"],
+  );
+  assert.deepEqual(
+    await go([
+      { action: "type", text: "hi", match: "Address" },
+      { action: "press", text: "enter" },
+    ]),
+    [],
+  );
+  assert.deepEqual(await go([{ action: "type", text: "hi" }]), ["type hi"]);
+});
+
+test("an unnamed spot is shown before it is clicked, and only once", async () => {
+  const { Closeup, askAgain } = require("../app/closeup");
+  const closeups = new Closeup();
+  const tree = make([el("button", "Save", 900, 900)]);
+  const gate = gateFor([tree], {
+    closeup: async (step, how) => {
+      const region = closeups.before(step, how);
+      return region ? askAgain(region) : "";
+    },
+  });
+  const first = await run(gate, { x: 300, y: 300 });
+  assert.equal(first.by, "closeup");
+  assert.match(first.message, /Not clicked yet.*\(300,300\)/);
+  // A correction is a new guess, so it is shown as well.
+  assert.equal((await run(gate, { x: 330, y: 280 })).by, "closeup");
+  assert.equal((await run(gate, { x: 331, y: 281 })).allowed, true);
+  // Agreeing once does not cover the next spot.
+  assert.equal((await run(gate, { x: 600, y: 300 })).by, "closeup");
+  // It never keeps asking forever.
+  assert.equal((await run(gate, { x: 620, y: 300 })).by, "closeup");
+  assert.equal((await run(gate, { x: 640, y: 300 })).by, "closeup");
+  assert.equal((await run(gate, { x: 660, y: 300 })).allowed, true);
+  // Named elements go straight through.
+  assert.equal((await run(gate, { match: "Save" })).allowed, true);
+  assert.equal((await run(gate, { x: 901, y: 899 })).allowed, true);
+});
+
+test("the list's own wording for look-alikes works as a match", () => {
+  const rows = [3, 4, 14].flatMap((n, i) => [
+    el("button", "Open", 300, 200 + i * 30),
+    el("button", "Edit", 340, 200 + i * 30),
+    el("listitem", `file-${n}.pdf`, 100, 200 + i * 30),
+  ]);
+  const tree = make(rows);
+  for (const said of [
+    'Open in the row "file-4.pdf"',
+    "Open in the row file-4.pdf",
+    "Open next to file-4.pdf",
+  ]) {
+    const found = pickByLabel(tree, said);
+    assert.equal(found?.t, "Open", said);
+    assert.equal(found.y, 230, said);
+    assert.equal(found.twins, undefined, said);
+  }
 });

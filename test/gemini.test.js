@@ -220,8 +220,42 @@ test("an invalid later call prevents the entire group from running", async (t) =
   });
   await flush();
   assert.deepEqual(actions, []);
-  assert.match(errors[0], /Unsupported action/);
-  assert.equal(ws.readyState, 3);
+  // The model is told what was wrong and the session stays open.
+  assert.deepEqual(errors, []);
+  assert.equal(ws.readyState, 1);
+  const { functionResponses } = ws.sent.at(-1).toolResponse;
+  assert.deepEqual(
+    functionResponses.map((r) => r.id),
+    ["one", "two"],
+  );
+  assert.match(functionResponses[1].response.output, /Unsupported action/);
+
+  ws.message({
+    toolCall: {
+      functionCalls: [
+        {
+          ...call,
+          id: "three",
+          args: { steps: [{ action: "scroll", dy: 9000.5 }] },
+        },
+      ],
+    },
+  });
+  await flush();
+  assert.equal(actions.flat()[0].dy, 3000);
+});
+test("a late end of the previous answer does not drop the new request", async (t) => {
+  const { bot, actions, errors } = setup(t);
+  const ws = await start(bot);
+  await bot.ask("click the third icon");
+  const turn = bot.turn;
+  ws.message({ serverContent: { turnComplete: true } });
+  await flush();
+  assert.equal(bot.turn, turn);
+  ws.message({ toolCall: { functionCalls: [call] } });
+  await flush();
+  assert.equal(actions.length, 1);
+  assert.deepEqual(errors, []);
 });
 test("tool cancellation aborts in-flight work and late tool feedback", async (t) => {
   let release;

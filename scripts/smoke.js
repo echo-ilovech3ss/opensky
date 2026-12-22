@@ -461,20 +461,32 @@ app
       const canvas=document.createElement('canvas')
       canvas.width=1920;canvas.height=1080
       const ctx=canvas.getContext('2d')
-      const timer=setInterval(()=>ctx.fillRect(0,0,100,100),40)
+      const timer=setInterval(()=>{
+        ctx.fillStyle='#fff';ctx.fillRect(0,0,1920,1080)
+        ctx.fillStyle='#000';ctx.fillRect(0,0,100,100)
+        for(let i=0;i<8;i++)ctx.fillRect(600+(i%4)*80,500+(i>>2)*80,24,24)
+      },40)
       setTimeout(()=>clearInterval(timer),2000)
       return canvas.captureStream(24)
     }
     const frame=await media('frame')
+    const icons=await media('shapes',{skip:[],texts:[]})
+    const list=icons.flat(2).map((s,i)=>({...s,id:2001+i}))
+    const tagged=await media('frame',{marks:[],shapes:list})
     const crop=await media('crop',{x:0,y:0,w:500,h:500})
     const data=await media('record',1)
     release()
-    return [frame.slice(0,15),crop.slice(0,14),data.byteLength]
+    return [frame.slice(0,15),crop.slice(0,14),data.byteLength,icons.map(g=>g.map(r=>r.length)),icons[0]?.[1]?.[2],tagged!==frame]
   })()`);
     bar.showInactive();
     assert.equal(proof[0], "data:image/jpeg");
     assert.equal(proof[1], "data:image/png");
     assert(proof[2] > 100);
+    // Icons that are only pixels: two rows of four, with exact centers.
+    assert.deepEqual(proof[3], [[4, 4]]);
+    assert(Math.abs(proof[4].x - (772 / 1920) * 1000) < 1);
+    assert(Math.abs(proof[4].y - (592 / 1080) * 1000) < 1.5);
+    assert(proof[5]);
     // Route a synthetic screenshot through the real command without replacing
     // the user's clipboard. Verify the PNG carried by Electron's ClipboardItem.
     // This test records a canvas. Keep actual pointer and keyboard activity

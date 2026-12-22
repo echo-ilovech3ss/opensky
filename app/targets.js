@@ -136,6 +136,31 @@ function rowText(tree, el) {
     .map((n) => n.t);
 }
 
+// Labels that appear more than once on screen say nothing on their own.
+const repeats = new WeakMap();
+function countsOf(tree) {
+  let counts = repeats.get(tree);
+  if (counts) return counts;
+  counts = new Map();
+  const add = (t) => {
+    const label = plain(t);
+    if (label) counts.set(label, (counts.get(label) || 0) + 1);
+  };
+  for (const e of tree.elements) add(e.t);
+  // Text inside a control repeats the control's own name.
+  const named = new Set(tree.elements.map((e) => plain(e.t)));
+  for (const [t] of tree.texts || []) if (!named.has(plain(t))) add(t);
+  repeats.set(tree, counts);
+  return counts;
+}
+// The words that tell this element from others with the same label.
+function rowName(tree, el) {
+  if (!tree?.elements || !el?.t || el.r === "tab" || el.offscreen) return "";
+  const counts = countsOf(tree);
+  if ((counts.get(plain(el.t)) || 0) < 2) return "";
+  return rowText(tree, el).find((t) => counts.get(plain(t)) === 1) || "";
+}
+
 function scoreLabel(label, query, words) {
   if (label === query) return 100;
   if (label.startsWith(query)) return 80;
@@ -152,8 +177,15 @@ function scoreLabel(label, query, words) {
 // Every plausible element for a label, best first.
 function findByLabel(tree, wanted) {
   if (!tree?.elements?.length || typeof wanted !== "string") return [];
+  // The list shows look-alikes as: "Open" in the row "file-4.pdf". Models
+  // copy that wording, and people say it too.
   const query = plain(wanted);
   if (!query) return [];
+  const said = query.split(/ (?:in the row(?: of)?|beside|next to) /);
+  if (said.length === 2 && said[0] && said[1]) {
+    const exact = findByLabel(tree, said.join(" "));
+    if (exact.length) return exact;
+  }
   const words = query.split(" ");
   const found = [];
   tree.elements.forEach((el, i) => {
@@ -218,8 +250,7 @@ function pickByLabel(tree, wanted, near = null) {
       x: f.el.x,
       y: f.el.y,
       offscreen: f.el.offscreen,
-      // Neighbours tell table rows apart, but not tabs.
-      row: f.el.r === "tab" ? "" : rowText(tree, f.el)[0] || "",
+      row: rowName(tree, f.el),
     })),
     twinCount: top.length,
   };
@@ -411,6 +442,7 @@ module.exports = {
   arrangeTree,
   idOf,
   rowText,
+  rowName,
   findByLabel,
   pickByLabel,
   describeTwins,

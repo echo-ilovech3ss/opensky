@@ -1,4 +1,15 @@
 const { idOf } = require("./targets");
+const { Closeup, askAgain } = require("./closeup");
+const closeups = new Closeup();
+const { ShapeBook, known } = require("./drawn");
+const drawn = new ShapeBook();
+let framesShown = false;
+// Icons that exist only as pixels. Needs the capture that frames started.
+async function findShapes() {
+  if (process.platform !== "win32" || !framesShown) return;
+  const found = await media("shapes", known(lastUiTree)).catch(() => null);
+  if (found) drawn.update(found);
+}
 const {
   app,
   BrowserWindow,
@@ -39,7 +50,7 @@ const {
   runMacWindow,
   readUiTree,
   hitTestUi,
-  formatHitNote,
+  clickNote,
   checkTypeSafety,
   formatStateDiff,
   resolveTarget,
@@ -280,14 +291,18 @@ async function desktopContext() {
     if (tree) {
       noteTree(tree);
     }
+    await findShapes();
   }
   const diff = prev && lastUiTree ? formatStateDiff(prev, lastUiTree) : "";
-  const base = formatUiContext(lastUiTree, actionHistory);
+  const base = formatUiContext(lastUiTree, actionHistory, drawn.describe());
   if (diff && base) return `Observed change: ${diff}\n` + base;
   return base;
 }
 function syncHistory() {
-  return [getMemory().context(), formatUiContext(lastUiTree, actionHistory)]
+  return [
+    getMemory().context(),
+    formatUiContext(lastUiTree, actionHistory, drawn.describe()),
+  ]
     .filter(Boolean)
     .join("\n\n");
 }
@@ -405,6 +420,21 @@ const actionGate = createActionGate({
         ? winTree(bounds)
         : Promise.resolve(null),
   getSeenTree: treeModelSaw,
+  closeup: async (step, how) => {
+    const region = closeups.before(step, how);
+    if (!region) return "";
+    const data = await media("zoom", {
+      ...region,
+      shapes: drawn.marks(),
+    }).catch(() => "");
+    if (!data?.startsWith("data:image/jpeg;base64,")) return "";
+    pendingZoomImage = data.split(",")[1];
+    return askAgain(region);
+  },
+  findShape: async (id) => {
+    await findShapes();
+    return drawn.use(id);
+  },
   reveal: revealWinUi,
   readText: (bounds) => readWinText(physicalRect(bounds)),
   aim: async (point) => (driver.hypr ? null : media("aim", point)),
@@ -1102,7 +1132,8 @@ async function runAct(steps, localOnly = false) {
         return true;
       }
       if (a === "zoom_inspect") {
-        const data = await media("zoom", s);
+        const data = await media("zoom", { ...s, shapes: drawn.marks() });
+        closeups.looked(s);
         const prefix = "data:image/jpeg;base64,";
         if (data?.startsWith(prefix)) {
           pendingZoomImage = data.slice(prefix.length);
@@ -1172,7 +1203,7 @@ async function runAct(steps, localOnly = false) {
           const tree = await readUiTree(primary().bounds, s.app || "");
           if (tree) {
             noteTree(tree);
-            result = formatUiContext(tree, actionHistory);
+            result = formatUiContext(tree, actionHistory, drawn.describe());
           } else {
             result = "No UI elements detected.";
           }
@@ -1180,7 +1211,7 @@ async function runAct(steps, localOnly = false) {
           const tree = await winTree(primary().bounds, s.app || "");
           if (tree) {
             noteTree(tree);
-            result = formatUiContext(tree, actionHistory);
+            result = formatUiContext(tree, actionHistory, drawn.describe());
           } else {
             result = "No UI elements detected.";
           }
@@ -1391,15 +1422,7 @@ async function runAct(steps, localOnly = false) {
               ? await hitTestUi(bounds, targetPt)
               : await winHit(bounds, targetPt));
           lastClickHit = hit;
-          const note =
-            formatHitNote(s, hit) +
-            (gate.how === "moved"
-              ? " (followed it after the screen scrolled)"
-              : gate.how === "changed"
-                ? " (this part of the screen changed after you looked, so check the result)"
-                : gate.how === "text"
-                  ? " (found by reading the picture)"
-                  : "");
+          const note = clickNote(s, { ...gate, hit }, lastUiTree);
           if (note) notes.push(note);
           if (
             s.target == null &&
@@ -1716,8 +1739,12 @@ function connect() {
         (mode === "gemini" || mode === "routerlive") &&
         lastUiTree?.elements?.length
           ? buildFrameMarks(lastUiTree, 85)
-          : undefined;
-      return media("frame", marks);
+          : [];
+      if (mode !== "gemini" && mode !== "routerlive") return media("frame");
+      framesShown = true;
+      await findShapes();
+      if (token !== epoch) return "";
+      return media("frame", { marks, shapes: drawn.marks() });
     },
     arm,
   }));

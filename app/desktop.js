@@ -3,7 +3,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { execFile, spawn } = require("node:child_process");
 const { promisify } = require("node:util");
-const { idOf, pickByLabel } = require("./targets");
+const { idOf, pickByLabel, rowName } = require("./targets");
 
 const exec = promisify(execFile);
 
@@ -395,17 +395,48 @@ async function hitTestUi(bounds, point) {
   }
 }
 
-function formatHitNote(step, hitResult) {
+function formatHitNote(step, hitResult, tree = null) {
   if (!step) return "";
   const at =
     step.x != null && step.y != null ? `(${step.x},${step.y})` : "(cursor)";
   if (!hitResult) return "";
   const app = hitResult.app ? `[${hitResult.app}] ` : "";
   const h = hitResult.hit;
+  const row =
+    h &&
+    rowName(
+      tree,
+      tree?.elements?.find((e) => e.rid === h.rid),
+    );
   const elDesc = h
-    ? `${h.r} "${h.t}" (center ${h.x},${h.y})`
+    ? `${h.r} "${h.t}"${row ? ` in the row "${row}"` : ""} (center ${h.x},${h.y})`
     : "unlabeled surface";
   return `${step.action}${at} hit ${app}${elDesc}`;
+}
+
+// What a click did, in enough detail for the model to notice a wrong one and
+// not to repeat a right one.
+function clickNote(step, gate, tree) {
+  const note = formatHitNote(step, gate.hit, tree);
+  if (gate.how === "moved")
+    return note + " (followed it after the screen scrolled)";
+  if (gate.how === "shape")
+    return `Clicked drawn shape #${step.shape} at (${Math.round(step.x)},${Math.round(step.y)}). The new screen shows the result. Do not click again unless it clearly did not work.`;
+  if (gate.how === "text")
+    return `Clicked the words "${step.match}", found by reading the picture. The app does not describe this area, so the new screen shows the result. Do not click again unless it clearly did not work.`;
+  const bare =
+    gate.hit &&
+    !gate.ctx?.element &&
+    !gate.hit.hit?.t &&
+    gate.how !== "element";
+  if (bare)
+    return `Clicked ${gate.how === "icon" ? "the icon at" : "at"} (${Math.round(step.x)},${Math.round(step.y)}) as asked. The app does not describe this area, so the new screen shows the result. Do not click again unless it clearly did not work.`;
+  if (gate.how === "changed")
+    return (
+      note +
+      " (this part of the screen changed after you looked, so check the result)"
+    );
+  return note;
 }
 
 const NON_EDITABLE_ROLES = new Set([
@@ -586,7 +617,7 @@ function buildFrameMarks(tree, limit = 85) {
   return marks;
 }
 
-function formatUiContext(tree, history = []) {
+function formatUiContext(tree, history = [], drawn = "") {
   const lines = [];
   if (tree && (tree.app || tree.window)) {
     const winPart = tree.window ? ` | Focused window: "${tree.window}"` : "";
@@ -684,15 +715,19 @@ function formatUiContext(tree, history = []) {
       );
     }
     const shown = listed(tree);
+    const beside = (e) => {
+      const row = rowName(tree, e);
+      return row ? ` in the row "${row.slice(0, 50)}"` : "";
+    };
     const formatted = shown
       .map((i) => ({ e: tree.elements[i], i }))
       .map(
         ({ e, i }) =>
-          `#${idOf(tree, i)} ${e.r} "${e.t}" (${Math.round(e.x)},${Math.round(e.y)})${e.disabled ? " disabled" : ""}${e.occluded ? " covered by another window" : ""}`,
+          `#${idOf(tree, i)} ${e.r} "${e.t}"${beside(e)} (${Math.round(e.x)},${Math.round(e.y)})${e.disabled ? " disabled" : ""}${e.occluded ? " covered by another window" : ""}`,
       )
       .join("\n");
     lines.push(
-      'Clickable UI elements in focused window (prefer match:"<label>" or target:<id>; one item per line):',
+      'Clickable UI elements in focused window (prefer match:"<label>" or target:<id>; one item per line). Only what is visible now is listed. match also finds things further down the page by their label or row, so try it before saying something does not exist:',
     );
     lines.push(formatted);
     const more =
@@ -710,6 +745,7 @@ function formatUiContext(tree, history = []) {
         "This window is too large to read completely. If a label is missing, zoom_inspect or search inside the app.",
       );
   }
+  if (drawn) lines.push(drawn);
   if (!lines.length) return "";
   return "[Desktop Context]\n" + lines.join("\n");
 }
@@ -805,6 +841,7 @@ module.exports = {
   readUiTree,
   hitTestUi,
   formatHitNote,
+  clickNote,
   checkTypeSafety,
   formatStateDiff,
   resolveTarget,

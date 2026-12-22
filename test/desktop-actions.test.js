@@ -690,7 +690,7 @@ test("Set-of-Marks target numbering, element alias, resolveTarget, and buildFram
   assert.equal(steps[1].target, 1);
   assert.equal(steps[2].target, 3);
   assert.throws(() => validate([{ action: "click", target: 0 }]));
-  assert.throws(() => validate([{ action: "click", target: 2001 }]));
+  assert.throws(() => validate([{ action: "click", target: 3000 }]));
 
   const tree = {
     app: "Zen",

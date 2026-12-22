@@ -234,18 +234,19 @@ const tool = {
             target: {
               type: "integer",
               minimum: 1,
-              maximum: 2000,
+              maximum: 2999,
               description:
                 "Optional numbered UI element ID (#1, #2, ...) from [Desktop Context] / frame tags for click, double_click, right_click, move, or scroll.",
             },
             match: {
               type: "string",
               description:
-                "Preferred over target: exact or partial visible label text (e.g. 'Everything I Hate About T3 Code', 'Message EC2', 'Submit message') for click, double_click, right_click, move, or scroll. Avoids off-by-one #id mistakes. Write the label in the language shown on screen. When several rows have the same button, add words from its row (e.g. 'Delete invoice.pdf').",
+                "Preferred over target: exact or partial visible label text (e.g. 'Everything I Hate About T3 Code', 'Message EC2', 'Submit message') for click, double_click, right_click, move, or scroll. Avoids off-by-one #id mistakes. Write the label in the language shown on screen. When several rows have the same button, add words from its row (e.g. 'Delete invoice.pdf'). This also finds rows further down the page, so use it instead of scrolling to look for them.",
             },
             dy: {
               type: "integer",
-              description: "Scroll amount. Positive down.",
+              description:
+                "Scroll amount in pixels, -3000 to 3000. Positive down.",
             },
             seconds: {
               type: "number",
@@ -552,7 +553,7 @@ function validate(steps) {
     if (s.target == null && Number.isInteger(s.element)) s.target = s.element;
     if (
       s.target != null &&
-      (!Number.isInteger(s.target) || s.target < 1 || s.target > 2000)
+      (!Number.isInteger(s.target) || s.target < 1 || s.target > 2999)
     )
       throw Error("Invalid target");
     const { x, y, w, h, x2, y2 } = s;
