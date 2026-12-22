@@ -27,6 +27,23 @@ function interpolateDrag(from, to, frames = 24, easing = easeInOutCubic) {
   return out;
 }
 
+// Opensky's pointer travels in a shallow arc and still ends exactly on target.
+function interpolateArc(from, to, frames, bend = 0.12) {
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const side = dx >= 0 ? 1 : -1;
+  const reach = Math.min(1, 90 / (Math.hypot(dx, dy) * bend || 1)) * bend;
+  const count = Math.max(1, Math.round(frames));
+  return Array.from({ length: count }, (_, i) => {
+    const k = easeInOutCubic((i + 1) / count);
+    const bow = i + 1 === count ? 0 : Math.sin(k * Math.PI) * reach * side;
+    return {
+      x: Math.round(from.x + dx * k + dy * bow),
+      y: Math.round(from.y + dy * k - dx * bow),
+    };
+  });
+}
+
 // Catmull-Rom spline smoothing for drag_path so freehand strokes feel fluid.
 function catmullRomPoints(pts, samplesPerSeg = 6) {
   if (!Array.isArray(pts) || pts.length <= 2) return pts || [];
@@ -129,5 +146,6 @@ module.exports = {
   easeInOutCubic,
   easeOutCubic,
   interpolateDrag,
+  interpolateArc,
   catmullRomPoints,
 };

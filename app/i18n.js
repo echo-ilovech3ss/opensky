@@ -1,5 +1,6 @@
 const korean = {
   "Talk or type": "말하거나 입력하세요",
+  "Control computer": "컴퓨터 제어",
   "Open Opensky": "Opensky 열기",
   "Press it again to exit. Click to record a different shortcut.":
     "다시 누르면 종료됩니다. 다른 단축키를 등록하려면 클릭하세요.",

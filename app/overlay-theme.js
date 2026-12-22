@@ -19,7 +19,7 @@ const named = {
   brown: [165, 42, 42],
   gold: [255, 215, 0],
 };
-const defaults = { color: "#eceeed", bg: "#2563eb" };
+const defaults = { bg: "#ffffff" };
 
 // Returns null for a colour we can't judge, including anything see-through.
 function rgb(value) {
@@ -58,10 +58,10 @@ function applyTheme(current, step) {
     color: step.color || current?.color || "",
     bg: step.bg || current?.bg || "",
   };
-  const ratio = contrast(
-    theme.color || defaults.color,
-    theme.bg || defaults.bg,
-  );
+  // Without a text colour, the overlay picks dark or light ink to suit.
+  const ratio = theme.color
+    ? contrast(theme.color, theme.bg || defaults.bg)
+    : null;
   return {
     theme,
     note:

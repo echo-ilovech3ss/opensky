@@ -2,29 +2,29 @@
   box-sizing: border-box;
 }
 :root {
-  color-scheme: dark;
-  /* TipTour DesignSystem.swift palette */
-  --bg: #101211;
-  --surface: #171918;
-  --surface-solid: #171918;
-  --surface-2: #202221;
-  --surface-3: #272a29;
-  --surface-4: #2e3130;
-  --ink: #eceeed;
-  --muted: #adb5b2;
-  --tertiary: #929b97;
-  --line: #373b39;
-  --line-strong: #444947;
-  --blue: #2563eb;
-  --blue-hover: #1d4ed8;
-  --accent-text: #60a5fa;
-  --accent-subtle: rgba(59, 130, 246, 0.14);
-  --overlay-blue: #4f8ef7;
-  --success: #34d399;
-  --warning: #ffb224;
-  --warning-text: #f1a10d;
-  --danger: #e5484d;
-  --danger-text: #ff6369;
+  color-scheme: light;
+  --bg: #e6f3f9;
+  --surface: #f7fcff;
+  --surface-solid: #f7fcff;
+  --surface-2: #ffffff;
+  --surface-3: #dff1fa;
+  --surface-4: #c9e6f4;
+  --ink: #0b1f27;
+  --muted: #48616b;
+  --tertiary: #56707a;
+  --line: #d3e6ef;
+  --line-strong: #b3d1de;
+  --blue: #0b74e5;
+  --blue-hover: #075fc0;
+  --accent-text: #0863c4;
+  --accent-subtle: rgba(47, 176, 255, 0.14);
+  --overlay-blue: #2f9dff;
+  --success: #11795a;
+  --warning-text: #8a4b00;
+  --danger: #cf2f35;
+  --ice: linear-gradient(180deg, #a6f0fd 0%, #86e5fc 100%);
+  --ice-edge: #3aa6ee;
+  --spring: cubic-bezier(0.2, 0.9, 0.25, 1.15);
 }
 body {
   margin: 0;
@@ -43,16 +43,35 @@ body {
   display: none !important;
 }
 main {
-  margin: 10px 14px 18px;
-  background: var(--surface);
-  backdrop-filter: blur(22px);
-  -webkit-backdrop-filter: blur(22px);
-  border-radius: 18px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  position: relative;
+  width: fit-content;
+  min-width: 244px;
+  max-width: calc(100% - 28px);
+  margin: 10px auto 18px;
+  background: var(--ice);
+  border-radius: 23px;
+  border: 1px solid var(--ice-edge);
   box-shadow:
-    0 14px 36px rgba(0, 0, 0, 0.48),
-    0 2px 6px rgba(0, 0, 0, 0.28);
+    inset 0 1px 0 rgba(255, 255, 255, 0.65),
+    0 1px 3px rgba(6, 60, 110, 0.25),
+    0 7px 18px rgba(6, 60, 110, 0.24);
   overflow: hidden;
+  animation: arrive 260ms var(--spring);
+}
+@keyframes arrive {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+}
+/* Anything taller than one line opens into a full-width sheet. */
+main:has(#response:not([hidden]), #confirm:not([hidden])) {
+  width: 100%;
+}
+main:has(#settings:not([hidden])) {
+  width: 100%;
+  background: var(--surface);
+  border-color: var(--line-strong);
 }
 #command,
 .row,
@@ -64,7 +83,10 @@ footer,
   gap: 8px;
 }
 #command {
-  padding: 9px 10px 9px 13px;
+  position: relative;
+  gap: 4px;
+  min-height: 44px;
+  padding: 5px 6px 5px 18px;
   -webkit-app-region: drag;
 }
 .brand-mark {
@@ -74,9 +96,8 @@ footer,
   height: 28px;
   flex: none;
   border-radius: 8px;
-  background: rgba(79, 142, 247, 0.14);
-  color: var(--overlay-blue);
-  border: 1px solid rgba(79, 142, 247, 0.28);
+  background: var(--ice);
+  color: #10252d;
 }
 .brand-mark svg {
   width: 16px;
@@ -124,11 +145,30 @@ select:focus {
 #prompt {
   border: none;
   background: transparent;
-  padding: 0 2px;
-  font-size: 14.5px;
+  padding: 0;
+  font-size: 15px;
   font-weight: 450;
-  flex: 1;
-  color: var(--ink);
+  letter-spacing: -0.01em;
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 130px;
+  field-sizing: content;
+  color: #0b1f27;
+  caret-color: #0b5d8f;
+}
+#prompt::placeholder {
+  color: #1a5f70;
+}
+/* The bar is only a mic and a caret until you reach for it. */
+#command #gear {
+  opacity: 0;
+}
+main:hover #gear,
+#command #gear:focus-visible {
+  opacity: 1;
+}
+#command > .brand-mark {
+  display: none;
 }
 #prompt:focus {
   background: transparent;
@@ -172,36 +212,120 @@ svg {
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-#command #go,
 .primary {
   background: var(--blue);
   color: #ffffff;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
-#command #go {
-  width: 34px;
-  height: 34px;
-}
-#go:hover,
 .primary:hover {
   background: var(--blue-hover);
   color: #ffffff;
 }
-#stop {
-  color: var(--bg);
-  background: var(--ink);
+#command :is(#go, #gear) {
+  color: #0b1f27;
 }
-#stop:hover {
-  background: #ffffff;
-  color: var(--bg);
-  opacity: 0.9;
+#command :is(#go, #gear):hover {
+  background: rgba(255, 255, 255, 0.5);
+}
+#command #go.text {
+  background: #0b1114;
+  color: #ffffff;
+}
+#command #stop {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  margin: 0 2px;
+  order: 1;
+  color: #ffffff;
+  background: #000000;
+  animation: focus-in 240ms ease-out;
+}
+#command #stop:hover {
+  background: #26343a;
 }
 #stop svg {
-  width: 13px;
-  height: 13px;
+  width: 17px;
+  height: 17px;
+  stroke: none;
 }
-#gear {
-  color: var(--muted);
+@keyframes focus-in {
+  from {
+    opacity: 0;
+    filter: blur(6px);
+    scale: 0.7;
+  }
+}
+/* A sent command melts, then a small flower drops out of the bar. */
+#ghost {
+  position: absolute;
+  left: 18px;
+  right: 84px;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 15px;
+  color: #0b1f27;
+  opacity: 0;
+  pointer-events: none;
+}
+#ghost.go {
+  animation: melt 280ms ease-in;
+}
+@keyframes melt {
+  0% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    filter: blur(6px);
+    transform: translateY(5px) scale(0.6, 0.5);
+  }
+}
+#ghost.go + #prompt::placeholder {
+  animation: fade 200ms ease-out 160ms backwards;
+}
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+}
+#drop {
+  position: absolute;
+  left: 50%;
+  top: 34px;
+  width: 24px;
+  height: 24px;
+  margin-left: -12px;
+  opacity: 0;
+  pointer-events: none;
+}
+#drop path {
+  fill: #8fd9fb;
+  stroke: #d8f7ff;
+  stroke-width: 4;
+}
+#drop.go {
+  animation: drop 720ms cubic-bezier(0.3, 0.7, 0.3, 1) 90ms;
+}
+@keyframes drop {
+  0% {
+    opacity: 1;
+    transform: translateY(-4px) scale(0.5);
+  }
+  35% {
+    opacity: 1;
+    transform: translateY(30px) scale(1, 1.08) rotate(20deg);
+  }
+  78% {
+    opacity: 1;
+    transform: translateY(26px) rotate(40deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(28px) scale(0.7) rotate(50deg);
+  }
+}
+body.compact #drop {
+  display: none;
 }
 .arrow,
 .waves,
@@ -221,7 +345,7 @@ svg {
 i {
   height: 14px;
   width: 2px;
-  background: #ffffff;
+  background: currentColor;
   border-radius: 3px;
   animation: pulse 0.65s infinite alternate;
 }
@@ -238,7 +362,7 @@ i:last-child {
   }
 }
 
-/* TipTour VoiceBloom orb + top-center compact pill (docs/voice.png) */
+/* The flower and its status pill, top centre while a session runs. */
 #voiceBloom {
   display: none;
 }
@@ -249,212 +373,211 @@ body.compact {
   justify-content: flex-start;
   width: 100vw;
   height: 100vh;
-  padding-top: 4px;
+  padding-top: 3px;
 }
 body.compact #voiceBloom {
   position: relative;
-  display: grid;
-  place-items: center;
-  width: 56px;
-  height: 52px;
-  margin-bottom: -8px;
+  display: block;
+  width: 72px;
+  height: 72px;
+  margin-bottom: -10px;
   z-index: 2;
   -webkit-app-region: drag;
   flex: none;
+  /* It grows out of the pill the way a droplet leaves water. */
+  animation: emerge 520ms cubic-bezier(0.2, 0.9, 0.25, 1.2);
 }
-.bloom-glow {
-  position: absolute;
-  width: 44px;
-  height: 44px;
-  border-radius: 50%;
-  background: radial-gradient(
-    circle,
-    rgba(56, 189, 248, 0.55) 0%,
-    rgba(37, 99, 235, 0.25) 55%,
-    transparent 78%
-  );
-  filter: blur(7px);
+@keyframes emerge {
+  0% {
+    opacity: 0;
+    transform: translateY(44px) scale(0.25);
+  }
+  45% {
+    opacity: 1;
+    transform: translateY(6px) scale(0.86, 1.1);
+  }
 }
-.bloom-petals {
-  position: relative;
-  width: 42px;
-  height: 42px;
-  animation: bloomSpin 18s linear infinite;
-}
-.bloom-petals span {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 22px;
-  height: 22px;
-  margin: -11px 0 0 -11px;
-  border-radius: 50%;
-  background: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.88) 0%,
-    rgba(56, 189, 248, 0.8) 52%,
-    rgba(37, 99, 235, 0.92) 100%
-  );
-  filter: blur(1.4px);
-  opacity: 0.9;
-}
-.bloom-petals span:nth-child(1) {
-  transform: rotate(0deg) translateY(-8px);
-}
-.bloom-petals span:nth-child(2) {
-  transform: rotate(60deg) translateY(-8px);
-}
-.bloom-petals span:nth-child(3) {
-  transform: rotate(120deg) translateY(-8px);
-}
-.bloom-petals span:nth-child(4) {
-  transform: rotate(180deg) translateY(-8px);
-}
-.bloom-petals span:nth-child(5) {
-  transform: rotate(240deg) translateY(-8px);
-}
-.bloom-petals span:nth-child(6) {
-  transform: rotate(300deg) translateY(-8px);
-}
-.bloom-core {
-  position: absolute;
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-  background: radial-gradient(
-    circle,
-    #2563eb 0%,
-    rgba(56, 189, 248, 0.55) 60%,
-    transparent 100%
-  );
-}
-.bloom-pointer {
-  position: absolute;
-  width: 19px;
-  height: 19px;
-  fill: #ffffff;
+.orb {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
   stroke: none;
-  filter: drop-shadow(0 1px 3px rgba(29, 78, 216, 0.9));
+  transform: scale(calc(1 + var(--energy, 0) * 0.06));
+  filter: drop-shadow(0 2px 5px rgba(6, 60, 130, 0.32));
+  transition: filter 300ms ease;
 }
-#voiceBloom.speaking .bloom-petals {
-  animation:
-    bloomSpin 8s linear infinite,
-    bloomPulse 0.9s ease-in-out infinite alternate;
+.orb .rim {
+  fill: url(#orbRim);
 }
-#voiceBloom.working .bloom-petals {
-  animation: bloomSpin 3.4s linear infinite;
+.orb .shrink {
+  filter: url(#orbSoft);
 }
-#voiceBloom.error .bloom-glow {
-  background: radial-gradient(
-    circle,
-    rgba(255, 178, 36, 0.55) 0%,
-    rgba(229, 72, 77, 0.35) 60%,
-    transparent 80%
-  );
+.orb .core {
+  fill: url(#orbCore);
+  transform: scale(0.84);
+  transform-origin: 50px 50px;
 }
-#voiceBloom.error .bloom-petals span {
-  background: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.88) 0%,
-    rgba(255, 178, 36, 0.88) 52%,
-    rgba(229, 72, 77, 0.92) 100%
-  );
+.orb .edge {
+  fill: none;
+  stroke: rgba(235, 252, 255, 0.95);
+  stroke-width: 1.3;
 }
-#voiceBloom.error .bloom-core {
-  background: radial-gradient(
-    circle,
-    #e5484d 0%,
-    rgba(255, 178, 36, 0.5) 60%,
-    transparent 100%
-  );
+/* A soft light that drifts across the petals. */
+.orb .glint {
+  fill: #ffffff;
+  opacity: 0;
+  filter: url(#orbSoft);
+  transform-origin: 50px 50px;
 }
-@keyframes bloomSpin {
-  from {
-    transform: rotate(0deg);
+#voiceBloom.working .glint {
+  animation: glint 2.6s ease-in-out infinite;
+}
+@keyframes glint {
+  0% {
+    opacity: 0;
+    transform: rotate(24deg) translateX(-58px);
   }
-  to {
-    transform: rotate(360deg);
+  40% {
+    opacity: 0.42;
+  }
+  75%,
+  100% {
+    opacity: 0;
+    transform: rotate(24deg) translateX(58px);
   }
 }
-@keyframes bloomPulse {
-  from {
-    transform: scale(0.94);
-  }
-  to {
-    transform: scale(1.09);
-  }
+.orb-pointer {
+  fill: #0d2c3b;
+  stroke: #0d2c3b;
+  stroke-width: 11;
+  stroke-linejoin: round;
+  transform: translate(33px, 33px) scale(1.42);
+  transition: opacity 420ms ease;
+}
+/* The pointer has left the flower to work on screen. */
+#voiceBloom.working .orb-pointer {
+  opacity: 0.38;
+}
+#voiceBloom.error .core {
+  fill: url(#orbHot);
+}
+body[data-state="paused"] .orb {
+  filter: saturate(0.35) drop-shadow(0 2px 5px rgba(6, 60, 130, 0.3));
 }
 @media (prefers-reduced-motion: reduce) {
-  .bloom-petals,
-  i {
+  *,
+  *::before,
+  *::after {
     animation: none !important;
+    transition: none !important;
   }
 }
 
 body.compact main {
   margin: 0 12px 14px;
   max-width: 366px;
-  min-width: 196px;
-  border-radius: 22px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(23, 25, 24, 0.94);
+  min-width: 0;
+  flex: none;
+  border-radius: 21px;
+  border-color: rgba(120, 205, 240, 0.9);
+  background: linear-gradient(180deg, #d5f9fd 0%, #b4f3fc 100%);
   box-shadow:
-    0 10px 26px rgba(0, 0, 0, 0.42),
-    0 1px 4px rgba(0, 0, 0, 0.28);
+    0 1px 3px rgba(6, 60, 110, 0.24),
+    0 6px 16px rgba(6, 60, 110, 0.22);
 }
 body.compact #command {
-  padding: 7px 7px 7px 14px;
-  gap: 7px;
-  align-items: center;
+  min-height: 38px;
+  padding: 4px 5px 4px 16px;
+  gap: 6px;
+}
+body.compact #command #gear,
+body.compact #response,
+body.compact #identity,
+body.compact #ghost {
+  display: none !important;
+}
+/* Only the status shows at rest. The text box is always live underneath, so
+   typing, focusing it with Tab or pointing at the pill opens it. */
+body.compact #prompt {
+  min-width: 0;
+  width: 0;
+  flex: 0 0 0;
+  opacity: 0;
+}
+body.compact:not(.draft) main:not(:hover) #go:not(:focus-visible) {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+body.compact.draft main,
+body.compact main:hover {
+  width: 300px;
+}
+body.compact.draft #command,
+body.compact main:hover #command {
   flex-wrap: wrap;
 }
-/* The text box stays available during a voice session. */
-body.compact #prompt {
-  flex: 1 1 120px;
+body.compact main:has(#confirm:not([hidden])) {
+  width: 100%;
 }
-body.compact #command button {
-  margin-top: 0;
+main:has(#confirm:not([hidden])) #voiceCaption {
+  flex: 1;
 }
-body.compact #gear,
-body.compact .brand-mark,
-body.compact #response,
-body.compact #identity {
-  display: none !important;
+body.compact.draft #prompt,
+body.compact main:hover #prompt {
+  flex: 1 1 100px;
+  opacity: 1;
+}
+body.compact.draft #voiceCaption,
+body.compact main:hover #voiceCaption {
+  flex: 1 1 100%;
+  padding-top: 5px;
 }
 body.compact #voiceCaption {
   display: -webkit-box !important;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 4;
-  flex: 1 1 100%;
   min-width: 0;
-  padding-top: 4px;
-  font-size: 13px;
-  line-height: 1.38;
-  font-weight: 550;
+  font-size: 14px;
+  line-height: 1.36;
+  font-weight: 500;
   letter-spacing: -0.01em;
-  color: var(--ink);
+  color: #0b1f27;
   white-space: normal;
   overflow-wrap: anywhere;
   overflow: hidden;
 }
-body.compact #command #stop,
-body.compact #command #go {
-  width: 28px;
-  height: 28px;
-  padding: 5px;
+#voiceCaption.shimmer {
+  color: transparent !important;
+  background: linear-gradient(
+      100deg,
+      #0b1f27 38%,
+      rgba(11, 31, 39, 0.3) 50%,
+      #0b1f27 62%
+    )
+    0 0 / 260% 100%;
+  background-clip: text;
+  animation: shimmer 1.8s linear infinite;
 }
-body.compact #command #go {
-  background: var(--surface-3);
-  color: var(--ink);
-  box-shadow: none;
+@keyframes shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -30% 0;
+  }
 }
-body.compact #command #go:hover {
-  background: var(--surface-4);
+@media (prefers-reduced-motion: reduce) {
+  #voiceCaption.shimmer {
+    color: #0b1f27 !important;
+    background: none;
+  }
 }
 
 #confirm {
-  border-top: 1px solid var(--line);
-  padding: 11px 14px 12px;
+  border-top: 1px solid rgba(11, 93, 143, 0.18);
+  background: rgba(255, 255, 255, 0.62);
+  padding: 12px 16px 13px;
 }
 #confirmTitle {
   display: block;
@@ -499,17 +622,18 @@ body[data-state="paused"] #state,
 body[data-state="confirming"] #state,
 body[data-state="paused"].compact #voiceCaption,
 body[data-state="confirming"].compact #voiceCaption {
-  color: var(--warning);
+  color: var(--warning-text);
 }
-#response,
 #settings {
-  border-top: 1px solid var(--line);
   margin: 0 12px;
 }
 #response {
   align-items: flex-start;
   justify-content: space-between;
-  padding: 10px 2px 12px 4px;
+  margin: 0 5px 5px;
+  border-radius: 17px;
+  background: rgba(255, 255, 255, 0.8);
+  padding: 10px 8px 11px 14px;
 }
 #answer {
   user-select: text;
@@ -526,6 +650,10 @@ body[data-state="confirming"].compact #voiceCaption {
   line-height: 1;
   padding: 2px 6px;
   color: var(--tertiary);
+}
+/* The model name stays out of the way unless there is a reply to read. */
+#response[hidden] + #identity {
+  display: none;
 }
 #identity {
   display: flex;
@@ -559,7 +687,7 @@ body[data-state="confirming"].compact #voiceCaption {
   font-weight: 500;
 }
 
-/* Settings drawer (TipTour menu.png + DesignSystem.swift) */
+/* Settings drawer */
 #settings {
   border: 0;
   padding: 16px 4px 14px;
@@ -629,7 +757,7 @@ nav button {
 nav [aria-pressed="true"] {
   background: var(--surface-3);
   color: var(--ink);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 1px 2px rgba(6, 40, 60, 0.18);
 }
 header,
 footer,
@@ -696,8 +824,7 @@ footer #secondary {
 #modelList,
 #guideProvider,
 #language,
-#pointerMode,
-#speed {
+#settings select {
   font: inherit;
   color: var(--ink);
   background: var(--surface-2);
@@ -707,7 +834,7 @@ footer #secondary {
   width: 100%;
   outline: none;
 }
-#pointerMode {
+#settings .row select {
   width: auto;
   padding: 6px 8px;
   font-weight: 500;
@@ -764,7 +891,7 @@ footer #secondary {
 #guideRefresh:hover,
 #checkAll:hover {
   background: transparent;
-  color: #93c5fd;
+  color: var(--blue-hover);
 }
 #login {
   flex-shrink: 0;
@@ -783,7 +910,7 @@ footer #secondary {
 #fallback {
   background: rgba(255, 178, 36, 0.14);
   border: 1px solid rgba(255, 178, 36, 0.34);
-  color: #ffd580;
+  color: #6b3a00;
   padding: 9px 11px;
   border-radius: 10px;
 }
@@ -835,7 +962,7 @@ button:disabled {
   cursor: default;
 }
 
-/* TipTour pill toggle switches (docs/menu.png) */
+/* Pill toggle switches */
 #focusCode,
 #localVoice,
 #autoListen,
@@ -848,7 +975,7 @@ button:disabled {
   padding: 0;
   border-radius: 999px;
   border: 1px solid var(--line-strong);
-  background: var(--surface-3);
+  background: #b9ced8;
   position: relative;
   flex: none;
   cursor: pointer;
@@ -868,7 +995,8 @@ button:disabled {
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  background: #eceeed;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(6, 40, 60, 0.35);
   transition: transform 0.16s ease;
 }
 #focusCode:checked,

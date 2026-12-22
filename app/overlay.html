@@ -32,17 +32,23 @@
         position: absolute;
         box-sizing: border-box;
       }
-      .box {
-        border: 3px solid #4f8ef7;
+      .box,
+      .circle {
+        border: 2.5px solid #45c8ff;
         border-radius: 12px;
-        box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.6);
-        background: rgba(79, 142, 247, 0.12);
+        box-shadow:
+          0 0 0 1px rgba(255, 255, 255, 0.55),
+          0 0 18px rgba(69, 200, 255, 0.35);
+        animation: settle 260ms cubic-bezier(0.2, 0.9, 0.25, 1.15);
       }
       .circle {
-        border: 3px solid #4f8ef7;
         border-radius: 50%;
-        box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.6);
-        background: rgba(79, 142, 247, 0.12);
+      }
+      @keyframes settle {
+        from {
+          opacity: 0;
+          scale: 1.12;
+        }
       }
       .line,
       .arrow,
@@ -51,20 +57,46 @@
         width: 100vw;
         height: 100vh;
       }
+      .line path,
+      .arrow path {
+        fill: none;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        stroke-dasharray: 1 2;
+        animation: trace 260ms cubic-bezier(0.4, 0, 0.2, 1) backwards;
+      }
+      .arrow path.head {
+        animation-duration: 120ms;
+        animation-delay: 230ms;
+      }
+      .line svg,
+      .arrow svg {
+        filter: drop-shadow(0 1px 3px rgba(6, 30, 48, 0.35));
+      }
+      @keyframes trace {
+        from {
+          stroke-dashoffset: 1.05;
+          opacity: 0;
+        }
+        1% {
+          opacity: 1;
+        }
+      }
       .sky-badge {
         position: fixed;
         transform: translate(-50%, -50%);
         font:
-          600 15px/1.35 -apple-system,
+          450 16px/1.32 -apple-system,
           BlinkMacSystemFont,
           "SF Pro Text",
+          "Segoe UI Variable Text",
+          "Segoe UI",
           system-ui;
-        color: #eceeed;
-        background: #2563eb;
-        border: 1px solid rgba(255, 255, 255, 0.18);
-        border-radius: 11px;
-        padding: 6px 12px;
-        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.44);
+        color: #0b1114;
+        background: #ffffff;
+        border-radius: 16px;
+        padding: 6px 13px 7px;
+        box-shadow: 0 4px 16px rgba(6, 30, 48, 0.24);
         max-width: 34vw;
         overflow-wrap: anywhere;
       }
@@ -72,18 +104,16 @@
         position: fixed;
         min-width: 220px;
         max-width: 38vw;
-        color: #eceeed;
-        background: rgba(23, 25, 24, 0.92);
-        backdrop-filter: blur(22px);
-        -webkit-backdrop-filter: blur(22px);
-        border: 1px solid #373b39;
-        border-radius: 14px;
-        padding: 14px 16px;
-        box-shadow: 0 14px 36px rgba(0, 0, 0, 0.48);
+        color: #0b1114;
+        background: rgba(255, 255, 255, 0.97);
+        border-radius: 20px;
+        padding: 15px 18px;
+        box-shadow: 0 10px 34px rgba(6, 30, 48, 0.26);
         box-sizing: border-box;
         font-family:
-          -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui,
-          sans-serif;
+          -apple-system, BlinkMacSystemFont, "SF Pro Text",
+          "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+        animation: settle 260ms cubic-bezier(0.2, 0.9, 0.25, 1.05);
       }
       .widget-head {
         display: flex;
@@ -106,14 +136,14 @@
         font-weight: 700;
         padding: 2px 8px;
         border-radius: 999px;
-        background: #3b82f6;
-        color: #fff;
+        background: #8fecff;
+        color: #06303a;
       }
       .widget-text {
         font-size: 16px;
-        font-weight: 600;
+        font-weight: 450;
         line-height: 1.4;
-        color: #e2e8f0;
+        color: #0b1114;
         white-space: pre-wrap;
         overflow-wrap: anywhere;
       }
@@ -123,7 +153,7 @@
         height: 150px;
         margin: 6px 0 8px;
         border-radius: 10px;
-        background: rgba(255, 255, 255, 0.06);
+        background: #eaf6fb;
       }
       .widget-items {
         list-style: none;
@@ -139,10 +169,10 @@
         gap: 8px;
         font-size: 13.5px;
         line-height: 1.35;
-        color: #f1f5f9;
+        color: #1c2b31;
       }
       .widget-items li.done {
-        color: #94a3b8;
+        color: #6a7b83;
         text-decoration: line-through;
       }
       .widget-check {
@@ -155,73 +185,68 @@
         justify-content: center;
         font-size: 11px;
         font-weight: 800;
-        border: 1.5px solid #64748b;
+        border: 1.5px solid #9fb4bd;
         color: transparent;
         margin-top: 1px;
       }
       .widget-items li.done .widget-check {
-        background: #22c55e;
-        border-color: #22c55e;
-        color: #052e16;
+        background: #3ddc5a;
+        border-color: #3ddc5a;
+        color: #0b1114;
       }
       #sky-caption {
         position: fixed;
         left: 50%;
-        bottom: 36px;
-        transform: translateX(-50%) translateY(8px);
-        max-width: min(74vw, 760px);
+        bottom: 40px;
+        transform: translateX(-50%) translateY(10px) scale(0.96);
+        max-width: min(74vw, 720px);
         max-height: 40vh;
         overflow: hidden;
         box-sizing: border-box;
-        padding: 11px 20px;
-        border-radius: 24px;
-        background: rgba(23, 25, 24, 0.92);
-        backdrop-filter: blur(22px);
-        -webkit-backdrop-filter: blur(22px);
-        border: 1px solid #373b39;
-        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48);
-        color: #eceeed;
+        padding: 10px 18px 11px;
+        border-radius: 22px;
+        background: #ffffff;
+        box-shadow:
+          0 1px 3px rgba(6, 30, 48, 0.2),
+          0 10px 30px rgba(6, 30, 48, 0.22);
+        color: #0b1114;
         font:
-          550 18px/1.35 -apple-system,
+          450 18px/1.36 -apple-system,
           BlinkMacSystemFont,
-          "SF Pro Rounded",
           "SF Pro Text",
+          "Segoe UI Variable Text",
+          "Segoe UI",
           system-ui,
           sans-serif;
-        letter-spacing: -0.01em;
-        display: flex;
-        align-items: center;
-        gap: 11px;
+        letter-spacing: -0.012em;
         opacity: 0;
         transition:
           opacity 180ms ease,
-          transform 180ms ease;
+          transform 260ms cubic-bezier(0.2, 0.9, 0.25, 1.15);
         pointer-events: none;
         z-index: 9999;
       }
       #sky-caption.visible {
         opacity: 1;
-        transform: translateX(-50%) translateY(0);
-      }
-      #sky-caption .cap-dot {
-        flex: 0 0 10px;
-        width: 10px;
-        height: 10px;
-        border-radius: 50%;
-        background: #4f8ef7;
-        box-shadow: 0 0 10px #4f8ef7;
-      }
-      #sky-caption.speaking .cap-dot {
-        background: #34d399;
-        box-shadow: 0 0 12px #34d399;
-      }
-      #sky-caption.working .cap-dot {
-        background: #ffb224;
-        box-shadow: 0 0 12px #ffb224;
+        transform: translateX(-50%);
       }
       #sky-caption .cap-text {
         overflow-wrap: anywhere;
         white-space: pre-wrap;
+      }
+      #sky-caption .type-dot {
+        display: inline-block;
+        margin-left: 5px;
+        vertical-align: -1px;
+        transition:
+          scale 220ms ease,
+          margin 220ms ease,
+          width 220ms ease;
+      }
+      #sky-caption.done .type-dot {
+        scale: 0;
+        width: 0;
+        margin: 0;
       }
       #sky-drag-trail {
         position: fixed;
@@ -240,70 +265,84 @@
         position: fixed;
         left: 0;
         top: 0;
-        width: 28px;
-        height: 28px;
+        width: 1px;
+        height: 1px;
+        overflow: visible;
         pointer-events: none;
         z-index: 9998;
         opacity: 0;
-        transform: translate3d(-100px, -100px, 0);
-        transition:
-          opacity 200ms ease,
-          transform 90ms cubic-bezier(0.22, 1, 0.36, 1);
-        filter: drop-shadow(0 3px 10px rgba(56, 189, 248, 0.65));
+        transition: opacity 160ms ease;
+        will-change: transform;
+        filter: drop-shadow(0 2px 4px rgba(6, 30, 48, 0.32));
       }
       #sky-ai-cursor.visible {
         opacity: 1;
       }
-      #sky-ai-cursor.instant {
-        transition: opacity 120ms ease;
+      #sky-ai-cursor path {
+        stroke-linejoin: round;
+        stroke-linecap: round;
       }
-      #sky-ai-cursor .ai-ripple {
-        position: absolute;
-        left: -14px;
-        top: -14px;
-        width: 30px;
-        height: 30px;
+      #sky-ai-cursor .rim {
+        fill: #ffffff;
+        stroke: #ffffff;
+        stroke-width: 15;
+      }
+      #sky-ai-cursor .body {
+        fill: #10252d;
+        stroke: #10252d;
+        stroke-width: 11;
+      }
+      #sky-ai-cursor .streak {
+        stroke: #ffffff;
+        stroke-width: 2.5;
+        paint-order: stroke;
+        fill: #10252d;
+      }
+      #sky-ai-cursor .press {
+        transform-origin: 0 0;
+      }
+      .sky-ring {
+        position: fixed;
+        width: 52px;
+        height: 52px;
+        margin: -26px 0 0 -26px;
+        box-sizing: border-box;
+        border: 2px solid #c9f1ff;
         border-radius: 50%;
-        border: 3px solid #38bdf8;
-        opacity: 0;
-        transform: scale(0.4);
+        box-shadow:
+          0 0 0 1px rgba(30, 140, 220, 0.4),
+          inset 0 0 0 1px rgba(30, 140, 220, 0.4);
+        pointer-events: none;
+        z-index: 9996;
+        animation: ring-out 440ms cubic-bezier(0.2, 0.7, 0.3, 1) forwards;
       }
-      #sky-ai-cursor.clicking .ai-ripple {
-        animation: sky-ripple 380ms cubic-bezier(0.22, 1, 0.36, 1);
-      }
-      @keyframes sky-ripple {
-        0% {
-          opacity: 0.95;
-          transform: scale(0.35);
+      @keyframes ring-out {
+        from {
+          opacity: 1;
+          scale: 0.16;
         }
-        100% {
+        45% {
+          opacity: 0.85;
+        }
+        to {
           opacity: 0;
-          transform: scale(1.75);
+          scale: 1;
         }
-      }
-      #sky-ai-cursor .ai-tag {
-        position: absolute;
-        left: 20px;
-        top: 20px;
-        padding: 2px 7px;
-        border-radius: 999px;
-        background: rgba(14, 165, 233, 0.92);
-        color: #fff;
-        font:
-          700 10px/1.2 -apple-system,
-          BlinkMacSystemFont,
-          "Segoe UI",
-          system-ui;
-        letter-spacing: 0.02em;
-        white-space: nowrap;
-        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
       }
       @media (prefers-reduced-motion: reduce) {
-        #sky-caption,
-        #sky-ai-cursor {
-          transition: opacity 120ms ease;
+        .box,
+        .circle,
+        .widget,
+        .line path,
+        .arrow path {
+          animation: none;
         }
-        #sky-ai-cursor.clicking .ai-ripple {
+        #sky-caption,
+        #sky-caption .type-dot {
+          transition: none;
+        }
+        .sky-ring {
+          scale: 0.6;
           animation: none;
         }
       }
@@ -314,30 +353,26 @@
       <polyline
         id="sky-drag-poly"
         fill="none"
-        stroke="rgba(56, 189, 248, 0.78)"
+        stroke="rgba(120, 220, 255, 0.85)"
         stroke-width="4"
         stroke-linecap="round"
         stroke-linejoin="round"
       />
     </svg>
-    <div id="sky-ai-cursor" aria-hidden="true">
-      <span class="ai-ripple"></span>
-      <svg viewBox="0 0 28 28" width="28" height="28">
-        <path
-          d="M4 3 L23 14 L14 16 L10 24 Z"
-          fill="#38bdf8"
-          stroke="#ffffff"
-          stroke-width="2"
-          stroke-linejoin="round"
-        />
-      </svg>
-      <span class="ai-tag">Opensky</span>
+    <svg id="sky-ai-cursor" aria-hidden="true">
+      <path class="streak" />
+      <g class="press">
+        <path class="rim" />
+        <path class="body" />
+      </g>
+    </svg>
+    <div id="sky-caption" class="done" aria-hidden="true">
+      <span class="cap-text" dir="auto"></span><i class="type-dot"></i>
     </div>
-    <div id="sky-caption" aria-hidden="true">
-      <span class="cap-dot"></span>
-      <span class="cap-text" dir="auto"></span>
-    </div>
+    <script src="shapes.js"></script>
+    <script src="typing.js"></script>
     <script src="label.js"></script>
+    <script src="cursor.js"></script>
     <script src="overlay.js"></script>
   </body>
 </html>

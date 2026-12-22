@@ -11,10 +11,17 @@ function svgEl(tag, attrs = {}) {
 
 function removeKey(key) {
   const rec = items.get(key);
-  if (!rec) return;
+  if (!rec) return false;
   clearTimeout(rec.timer);
-  rec.el.remove();
   items.delete(key);
+  rec.settle?.();
+  if (calm.matches || rec.el.classList.contains("draw")) {
+    rec.el.remove();
+    return false;
+  }
+  rec.el.classList.add("leaving");
+  setTimeout(() => rec.el.remove(), 180);
+  return true;
 }
 
 function clearAllMarks({ id, ephemeral } = {}) {
@@ -134,6 +141,12 @@ function renderShapes(svg, shapes, box) {
   }
 }
 
+function paint(node, color) {
+  if (!color) return;
+  node.style.background = color;
+  node.style.color = inkFor(getComputedStyle(node).backgroundColor);
+}
+
 function clampBadge(badge, cx, cy) {
   badge.style.left = Math.max(80, Math.min(cx, innerWidth - 80)) + "px";
   badge.style.top = Math.max(24, Math.min(cy, innerHeight - 24)) + "px";
@@ -167,8 +180,8 @@ function buildBoxLike(el, s) {
     const label = document.createElement("span");
     label.dir = "auto";
     label.textContent = s.text;
-    if (s.color) label.style.background = s.color;
     el.append(label);
+    paint(label, s.color);
     const b = label.getBoundingClientRect();
     label.style.left = Math.min(0, innerWidth - b.right - 8) + "px";
     label.style.top =
@@ -176,53 +189,29 @@ function buildBoxLike(el, s) {
   }
 }
 
-function buildLineOrArrow(el, s, key) {
+function buildLineOrArrow(el, s) {
   const x1 = (s.x * innerWidth) / 1000;
   const y1 = (s.y * innerHeight) / 1000;
   const x2 = ((s.x2 != null ? s.x2 : s.x + s.w) * innerWidth) / 1000;
   const y2 = ((s.y2 != null ? s.y2 : s.y + s.h) * innerHeight) / 1000;
-  const color = s.color || "#267bff";
-  const sw = s.strokeWidth || 5;
+  const color = s.color || "#ffffff";
+  const sw = s.strokeWidth || 4.5;
   const svg = svgEl("svg", { width: "100%", height: "100%" });
-  const markerId = "arrow-" + key.replace(/[^A-Za-z0-9_-]/g, "_");
+  const stroke = { stroke: color, "stroke-width": sw, pathLength: 1 };
+  svg.append(svgEl("path", { ...stroke, d: `M${x1} ${y1}L${x2} ${y2}` }));
   if (s.action === "arrow") {
-    const defs = svgEl("defs");
-    const marker = svgEl("marker", {
-      id: markerId,
-      markerWidth: 10,
-      markerHeight: 8,
-      refX: 8,
-      refY: 4,
-      orient: "auto",
-      markerUnits: "strokeWidth",
-    });
-    marker.append(svgEl("polygon", { points: "0 0, 10 4, 0 8", fill: color }));
-    defs.append(marker);
-    svg.append(defs);
+    const angle = Math.atan2(y2 - y1, x2 - x1);
+    const size = 10 + sw * 1.6;
+    const wing = (turn) =>
+      `${x2 - Math.cos(angle + turn) * size} ${y2 - Math.sin(angle + turn) * size}`;
+    svg.append(
+      svgEl("path", {
+        ...stroke,
+        class: "head",
+        d: `M${wing(0.7)}L${x2} ${y2}L${wing(-0.7)}`,
+      }),
+    );
   }
-  svg.append(
-    svgEl("line", {
-      x1,
-      y1,
-      x2,
-      y2,
-      stroke: "rgba(255,255,255,0.7)",
-      "stroke-width": sw + 3,
-      "stroke-linecap": "round",
-    }),
-  );
-  svg.append(
-    svgEl("line", {
-      x1,
-      y1,
-      x2,
-      y2,
-      stroke: color,
-      "stroke-width": sw,
-      "stroke-linecap": "round",
-      ...(s.action === "arrow" ? { "marker-end": `url(#${markerId})` } : {}),
-    }),
-  );
   el.append(svg);
   document.body.append(el);
   if (s.text) {
@@ -230,8 +219,8 @@ function buildLineOrArrow(el, s, key) {
     badge.className = "sky-badge";
     badge.dir = "auto";
     badge.textContent = s.text;
-    badge.style.background = color;
     el.append(badge);
+    paint(badge, color);
     clampBadge(badge, (x1 + x2) / 2, (y1 + y2) / 2 - 22);
   }
 }
@@ -325,6 +314,13 @@ function buildWidget(el, s) {
 // text already on screen and to whatever the model draws next.
 sky.on("theme", ({ color = "", bg = "" } = {}) => {
   const root = document.documentElement;
+  if (bg && !color) {
+    const probe = document.createElement("i");
+    probe.style.background = bg;
+    document.body.append(probe);
+    color = inkFor(getComputedStyle(probe).backgroundColor);
+    probe.remove();
+  }
   root.classList.toggle("theme-color", !!color);
   root.classList.toggle("theme-bg", !!bg);
   root.style.setProperty("--theme-color", color);
@@ -337,24 +333,34 @@ function captionTime(text, phase) {
   return Math.max(phase === "working" ? 8000 : 4000, Math.min(20000, reading));
 }
 let captionTimer = null;
+let captionStop = null;
+let captionFull = "";
+function hideCaption(el) {
+  el.classList.remove("visible");
+  captionFull = "";
+}
 sky.on("caption", (msg) => {
   const el = document.getElementById("sky-caption");
-  if (!el) return;
   clearTimeout(captionTimer);
   const text = (msg?.text || "").trim();
-  if (!text || msg?.phase === "clear") {
-    el.classList.remove("visible", "speaking", "working");
-    return;
+  if (!text || msg?.phase === "clear") return hideCaption(el);
+  if (text !== captionFull) {
+    const node = el.querySelector(".cap-text");
+    // Live captions grow. Keep typing from where the last one got to.
+    const shown = [...node.textContent];
+    const from =
+      captionFull && text.startsWith(shown.join("")) ? shown.length : 0;
+    captionFull = text;
+    captionStop?.(true);
+    el.classList.remove("done");
+    captionStop = typeText(node, text, {
+      from,
+      done: () => el.classList.add("done"),
+    });
   }
-  const textNode = el.querySelector(".cap-text");
-  if (textNode) textNode.textContent = text;
-  el.classList.toggle("speaking", msg.phase === "speaking");
-  el.classList.toggle("working", msg.phase === "working");
   el.classList.add("visible");
   captionTimer = setTimeout(
-    () => {
-      el.classList.remove("visible", "speaking", "working");
-    },
+    () => hideCaption(el),
     captionTime(text, msg.phase),
   );
 });
@@ -363,14 +369,12 @@ let aiCursorTimer = null;
 let trailTimer = null;
 let trailPoints = [];
 sky.on("aiCursor", (msg) => {
-  const cur = document.getElementById("sky-ai-cursor");
   const trail = document.getElementById("sky-drag-trail");
   const poly = document.getElementById("sky-drag-poly");
-  if (!cur) return;
   clearTimeout(aiCursorTimer);
   if (msg?.action === "hide") {
-    cur.classList.remove("visible", "clicking");
-    if (trail) trail.classList.remove("visible");
+    aiPointer.hide();
+    trail.classList.remove("visible");
     trailPoints = [];
     return;
   }
@@ -382,19 +386,9 @@ sky.on("aiCursor", (msg) => {
     0,
     Math.min(innerHeight, (Number(msg?.y) * innerHeight) / 1000),
   );
-  cur.classList.toggle("instant", !!msg?.dragging);
-  cur.style.transform = `translate3d(${px}px, ${py}px, 0)`;
-  cur.classList.add("visible");
-  if (msg?.label != null) {
-    const tag = cur.querySelector(".ai-tag");
-    if (tag) tag.textContent = msg.label || "Opensky";
-  }
-  if (msg?.clicking) {
-    cur.classList.remove("clicking");
-    void cur.offsetWidth;
-    cur.classList.add("clicking");
-  }
-  if (msg?.dragging && trail && poly) {
+  aiPointer.move(px, py, !!msg?.dragging);
+  if (msg?.clicking) aiPointer.click();
+  if (msg?.dragging) {
     if (msg.trailReset) trailPoints = [];
     trailPoints.push(`${px.toFixed(1)},${py.toFixed(1)}`);
     if (trailPoints.length > 96) trailPoints.shift();
@@ -406,27 +400,26 @@ sky.on("aiCursor", (msg) => {
       trailPoints = [];
     }, 650);
   }
-  aiCursorTimer = setTimeout(() => {
-    cur.classList.remove("visible", "clicking");
-  }, 3200);
+  aiCursorTimer = setTimeout(() => aiPointer.hide(), 3200);
 });
 
 sky.on("clear", (opts) => clearAllMarks(opts));
 sky.on("mark", (s) => {
   const key = s._key || s.id || `${s.action}:${Date.now()}:${Math.random()}`;
   const persist = !!s._persist;
-  removeKey(key);
+  const replaced = removeKey(key);
+  let settle = null;
   const el = document.createElement("div");
   el.className = s.action;
   if (s.action === "label") {
     el.style.left = s.x / 10 + "vw";
     el.style.top = s.y / 10 + "vh";
     document.body.append(el);
-    placeLabel(el, s);
+    settle = placeLabel(el, s, replaced ? 170 : 0);
   } else if (s.action === "box" || s.action === "circle") {
     buildBoxLike(el, s);
   } else if (s.action === "line" || s.action === "arrow") {
-    buildLineOrArrow(el, s, key);
+    buildLineOrArrow(el, s);
   } else if (s.action === "draw") {
     buildDraw(el, s);
   } else if (s.action === "widget") {
@@ -434,5 +427,5 @@ sky.on("mark", (s) => {
   }
   const ttl = s.ttl ?? (persist ? 0 : 12000);
   const timer = ttl > 0 ? setTimeout(() => removeKey(key), ttl) : null;
-  items.set(key, { el, persist, timer });
+  items.set(key, { el, persist, timer, settle });
 });

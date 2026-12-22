@@ -1,118 +1,239 @@
 .label {
-  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.35));
+  --pin: var(--pin-bg, #ffffff);
   position: absolute;
   width: 0;
   height: 0;
+  filter: drop-shadow(0 1px 2px rgba(6, 30, 48, 0.28))
+    drop-shadow(0 5px 14px rgba(6, 30, 48, 0.2));
 }
-/* Leave the target readable. The tip ends at the model's exact coordinate. */
-.label::before {
-  content: "";
+.label-arrow {
   position: absolute;
-  left: -9px;
-  bottom: 0;
-  width: 18px;
-  height: 33px;
-  background: var(--pin-bg, #2563eb);
-  clip-path: polygon(0 70%, 40% 70%, 40% 0, 60% 0, 60% 70%, 100% 70%, 50% 100%);
-}
-.label.below::before {
-  bottom: auto;
+  overflow: visible;
+  width: 1px;
+  height: 1px;
+  left: 0;
   top: 0;
-  transform: rotate(180deg);
 }
-.label.no-pin::before {
+.label-arrow path {
+  fill: none;
+  stroke: var(--pin);
+  stroke-width: 4.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 1 2;
+  stroke-dashoffset: 1.05;
+  opacity: 0;
+}
+.typed .label-arrow path {
+  animation: draw-on 190ms cubic-bezier(0.4, 0, 0.2, 1) 90ms forwards;
+}
+.typed .label-arrow path + path {
+  animation-duration: 110ms;
+  animation-delay: 250ms;
+}
+@keyframes draw-on {
+  from {
+    opacity: 1;
+    stroke-dashoffset: 1.05;
+  }
+  to {
+    opacity: 1;
+    stroke-dashoffset: 0;
+  }
+}
+.no-pin .label-arrow {
   display: none;
 }
-.label span,
+.label > span,
 .box span,
 .circle span {
   position: absolute;
   top: 0;
   left: 0;
   font:
-    600 16px/1.35 -apple-system,
+    450 17px/1.32 -apple-system,
     BlinkMacSystemFont,
     "SF Pro Text",
-    system-ui;
-  color: #eceeed;
-  border-radius: 12px;
-  padding: 7px 13px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
-  background: #2563eb;
+    "Segoe UI Variable Text",
+    "Segoe UI",
+    system-ui,
+    sans-serif;
+  letter-spacing: -0.01em;
+  color: #0b1114;
+  border-radius: 17px;
+  padding: 7px 14px 8px;
+  background: #ffffff;
   width: max-content;
-  max-width: 44vw;
+  max-width: min(44vw, 440px);
   max-height: calc(100vh - 16px);
   box-sizing: border-box;
   overflow-wrap: anywhere;
-  overflow: hidden;
+}
+.label > span {
   display: inline-flex;
-  align-items: center;
-  gap: 8px;
+  align-items: flex-end;
+  gap: 7px;
 }
-.label span.size-sm {
-  font-size: 13px;
-  padding: 5px 10px;
-  border-radius: 10px;
+.label-text {
+  font-weight: inherit;
+  white-space: pre-wrap;
 }
-.label span.size-lg {
+/* The dot starts in the bubble's colour, turns to ink while typing, then
+   slips out of the right edge as the arrow draws. */
+.type-dot {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.label .type-dot {
+  display: inline-block;
+  margin: 0 -6px 0 3px;
+  vertical-align: -1px;
+}
+.label.typed .type-dot {
+  position: absolute;
+  right: 0;
+  bottom: 11px;
+  margin: 0;
+}
+.label.typing:not(.open) > span {
+  width: 14px;
+  height: 14px;
+  min-width: 0;
+  padding: 0;
+  margin: 12px 0 0 6px;
+  overflow: hidden;
+  animation: dot-in 110ms ease-out both;
+}
+.label.typing:not(.open) :is(.type-dot, .label-emoji) {
+  display: none;
+}
+@keyframes dot-in {
+  from {
+    scale: 0;
+  }
+}
+.label.typed .type-dot {
+  background: var(--pin);
+  animation: dot-out 620ms cubic-bezier(0.3, 0, 0.2, 1) forwards;
+}
+@keyframes dot-out {
+  0% {
+    background: currentColor;
+    transform: none;
+  }
+  18%,
+  70% {
+    background: var(--pin);
+    transform: translateX(20px) scale(0.82);
+  }
+  100% {
+    background: var(--pin);
+    transform: translateX(20px) scale(0);
+  }
+}
+/* An old label is wiped away left to right. */
+.leaving {
+  animation: wipe-out 170ms linear forwards;
+}
+.label.leaving {
+  animation: none;
+}
+.label.leaving > * {
+  animation: wipe-out 170ms linear forwards;
+}
+.label.leaving > .label-arrow {
+  animation: fade-out 90ms linear forwards;
+}
+@keyframes fade-out {
+  to {
+    opacity: 0;
+  }
+}
+.leaving .type-dot {
+  display: none;
+}
+@keyframes wipe-out {
+  from {
+    clip-path: inset(-20px -20px -20px -20px);
+  }
+  to {
+    clip-path: inset(-20px -20px -20px 100%);
+  }
+}
+.label > span.size-sm {
+  font-size: 14px;
+  padding: 5px 11px 6px;
+  border-radius: 14px;
+}
+.label > span.size-lg {
   font-size: 26px;
-  font-weight: 700;
-  padding: 10px 18px;
-  border-radius: 16px;
+  padding: 10px 19px 11px;
+  border-radius: 22px;
 }
-.label span.size-xl {
+.label > span.size-xl {
   font-size: 42px;
-  font-weight: 800;
-  padding: 12px 24px;
-  border-radius: 20px;
+  font-weight: 600;
+  padding: 12px 26px 14px;
+  border-radius: 30px;
   max-width: 72vw;
 }
-.label span.size-hero {
+.label > span.size-hero {
   font-size: 72px;
-  font-weight: 900;
+  font-weight: 700;
   line-height: 1.08;
-  padding: 16px 32px;
-  border-radius: 24px;
+  padding: 16px 34px 20px;
+  border-radius: 40px;
   max-width: 85vw;
 }
-.label span.bare {
+.label > span.bare {
   background: transparent;
-  box-shadow: none;
+  color: #ffffff;
   text-shadow:
     0 3px 16px rgba(0, 0, 0, 0.72),
     0 0 2px rgba(0, 0, 0, 0.9);
 }
-.label span .label-emoji {
+.label > span .label-emoji {
   font-size: 1.25em;
   line-height: 1;
 }
-.label span.font-handwriting {
+.label > span.font-handwriting {
   font-family:
     "Noteworthy", "Bradley Hand", "Marker Felt", "Segoe Print", cursive;
 }
-.label span.font-serif {
+.label > span.font-serif {
   font-family: "Iowan Old Style", "New York", Georgia, serif;
 }
-.label span.font-mono {
-  font-family: "SF Mono", ui-monospace, Menlo, monospace;
+.label > span.font-mono {
+  font-family: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
 }
 .box span,
 .circle span {
-  transform: translateY(-110%);
+  transform: translateY(calc(-100% - 8px));
+  box-shadow: 0 4px 16px rgba(6, 30, 48, 0.22);
 }
 .theme-color
-  :is(.label span, .box span, .circle span, .sky-badge, #sky-caption),
+  :is(.label > span, .box span, .circle span, .sky-badge, #sky-caption),
 .theme-color :is(.widget, .widget-text, .widget-items li) {
   color: var(--theme-color) !important;
 }
 .theme-color .draw text {
   fill: var(--theme-color);
 }
-.theme-bg :is(.label span, .box span, .circle span, .sky-badge, #sky-caption),
+.theme-bg :is(.label > span, .box span, .circle span, .sky-badge, #sky-caption),
 .theme-bg .widget {
   background: var(--theme-bg) !important;
 }
-.theme-bg .label::before {
-  background: var(--theme-bg);
+.theme-bg .label {
+  --pin: var(--theme-bg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .label *,
+  .leaving,
+  .leaving > * {
+    animation-duration: 1ms !important;
+    animation-delay: 0s !important;
+  }
 }

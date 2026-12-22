@@ -2,11 +2,12 @@ const $ = (id) => document.getElementById(id);
 const input = $("prompt");
 const defaultPrompt = input.placeholder;
 let wording;
+let idlePrompt = defaultPrompt;
 function applyLanguage(settings) {
   const entry = settings.languages.find((l) => l.id === settings.language);
   wording = entry?.status;
   input.lang = $("answer").lang = entry?.id || "";
-  input.placeholder =
+  idlePrompt =
     entry?.examples && entry.id !== "en"
       ? "“" + entry.examples[0] + "”"
       : tr(defaultPrompt);
@@ -15,6 +16,9 @@ function applyLanguage(settings) {
 let voice = false,
   compact = false,
   busy = false,
+  sessionState = "idle",
+  confirming = null,
+  confirmTick = null,
   liveCaption = "",
   livePhase = "idle",
   stream,
@@ -33,12 +37,101 @@ new ResizeObserver(() => {
   }
   const mainH = document.querySelector("main").offsetHeight;
   const bloomH = $("voiceBloom")?.offsetHeight || 52;
-  const nextH = Math.max(124, Math.min(220, Math.ceil(mainH + bloomH + 14)));
+  const nextH = Math.max(124, Math.min(360, Math.ceil(mainH + bloomH + 14)));
   if (Math.abs(nextH - lastCompactH) >= 4) {
     lastCompactH = nextH;
     sky.send("compactHeight", nextH);
   }
 }).observe(document.querySelector("main"));
+const stateText = {
+  paused: "Paused · You have control",
+  confirming: "Waiting for you",
+};
+function closeConfirm() {
+  confirming = null;
+  clearInterval(confirmTick);
+  $("confirm").hidden = true;
+}
+function answerConfirm(choice) {
+  if (!confirming) return;
+  sky.send("confirm", confirming.id, choice);
+  closeConfirm();
+}
+// Main owns the real timer. This only shows how long is left.
+function showConfirm(request) {
+  closeConfirm();
+  confirming = request;
+  // The detail can quote text from another app, so it is never parsed as HTML.
+  $("confirmTitle").textContent = tr(request.title);
+  $("confirmDetail").textContent = request.detail;
+  $("confirmAllow").textContent = request.requiresApproval
+    ? tr("Allow")
+    : tr("Do it now");
+  const ends = performance.now() + request.seconds * 1000;
+  const tick = () => {
+    const left = Math.max(0, Math.ceil((ends - performance.now()) / 1000));
+    $("confirmTimer").textContent = request.requiresApproval
+      ? tr("Needs your approval")
+      : tr("Continues in {seconds} s", { seconds: left });
+  };
+  tick();
+  if (!request.requiresApproval) confirmTick = setInterval(tick, 200);
+  // A click already on its way to another app must not land on Allow.
+  $("confirmAllow").disabled = true;
+  setTimeout(() => {
+    if (confirming === request) $("confirmAllow").disabled = false;
+  }, 500);
+  $("confirm").hidden = false;
+}
+$("confirmCancel").onclick = () => answerConfirm("cancel");
+$("confirmAllow").onclick = () => answerConfirm("allow");
+// New status text blurs in while the pill glides to its new width. Text that
+// only grew, like live speech, stays still.
+let pillGlide = null;
+function setCaption(node, text) {
+  const pill = document.querySelector("main");
+  const grew = !!node.textContent && text.startsWith(node.textContent);
+  const before = pill.getBoundingClientRect();
+  pillGlide?.cancel();
+  node.textContent = text;
+  if (grew || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  node.animate(
+    [
+      { opacity: 0, filter: "blur(5px)" },
+      { opacity: 1, filter: "blur(0)" },
+    ],
+    { duration: 240, easing: "ease-out" },
+  );
+  const after = pill.getBoundingClientRect();
+  if (!before.width || before.height !== after.height) return;
+  // Scaling the edges, not the width, keeps the text from wrapping mid-glide.
+  const spare = (after.width - before.width) / 2;
+  if (spare < -1) pillGlide = narrow(pill, before.width);
+  else if (spare > 1)
+    pillGlide = pill.animate(
+      [
+        { clipPath: `inset(-30px ${spare}px round 22px)` },
+        { clipPath: "inset(-30px -30px round 22px)" },
+      ],
+      { duration: 280, easing: "cubic-bezier(0.2, 0.9, 0.25, 1)" },
+    );
+}
+function narrow(pill, from) {
+  return pill.animate(
+    [{ minWidth: `${from}px` }, { minWidth: getComputedStyle(pill).minWidth }],
+    { duration: 300, easing: "cubic-bezier(0.2, 0.9, 0.25, 1)" },
+  );
+}
+// A submitted command melts away and drops out of the bar as a small flower.
+function sendOff(text) {
+  const ghost = $("ghost");
+  ghost.textContent = text;
+  for (const node of [ghost, $("drop")]) {
+    node.classList.remove("go");
+    void node.getBoundingClientRect();
+    node.classList.add("go");
+  }
+}
 function refresh() {
   const text = !!input.value.trim();
   $("go").classList.toggle("text", text);
@@ -49,21 +142,28 @@ function refresh() {
       ? tr("End voice")
       : tr("Start voice");
   $("go").setAttribute("aria-label", $("go").title);
-  $("stop").hidden = !busy && !voice;
-  $("state").textContent = voice
-    ? prefs?.liveModels?.[prefs.provider] || prefs?.provider === "minicpm"
-      ? tr("Sharing mic + screen")
-      : wording?.listening || tr("Listening")
-    : busy
-      ? wording?.working || tr("Working")
-      : "";
+  $("stop").hidden = !busy && !voice && sessionState === "idle";
+  document.body.dataset.state = sessionState;
+  $("state").textContent = stateText[sessionState]
+    ? tr(stateText[sessionState])
+    : voice
+      ? prefs?.liveModels?.[prefs.provider] || prefs?.provider === "minicpm"
+        ? tr("Sharing mic + screen")
+        : wording?.listening || tr("Listening")
+      : busy
+        ? wording?.working || tr("Working")
+        : "";
   $("identity").classList.toggle("listening", voice);
   const isCompact = (compact || voice) && $("settings").hidden;
+  input.placeholder = isCompact ? tr("Talk or type") : idlePrompt;
   document.body.classList.toggle("compact", isCompact);
+  document.body.classList.toggle("draft", text);
+  document.body.classList.toggle("active", !$("stop").hidden);
   const vc = $("voiceCaption");
   if (vc) {
     vc.hidden = !isCompact;
-    vc.textContent =
+    const caption =
+      (stateText[sessionState] && tr(stateText[sessionState])) ||
       liveCaption ||
       (voice
         ? livePhase === "speaking"
@@ -74,6 +174,16 @@ function refresh() {
         : busy
           ? tr("Working…")
           : tr("Starting…"));
+    const shown = liveCaption ? caption : caption.replace(/…$/, "");
+    if (shown !== vc.textContent) setCaption(vc, shown);
+    // The status glimmers while Opensky works without anything to say yet.
+    vc.classList.toggle(
+      "shimmer",
+      sessionState !== "paused" &&
+        sessionState !== "confirming" &&
+        livePhase !== "speaking" &&
+        (busy || livePhase === "working" || sessionState === "thinking"),
+    );
   }
   const bloom = $("voiceBloom");
   if (bloom) {
@@ -99,6 +209,7 @@ function fail(e) {
 }
 input.oninput = () => {
   refresh();
+  sky.send("draft", !!input.value.trim());
   if (input.value.length === 1 && $("settings").hidden) sky.send("warm");
 };
 $("dismiss").onclick = () => status("");
@@ -112,6 +223,7 @@ function release() {
   opening = null;
 }
 let playCtx = null,
+  playMeter = null,
   nextPlayTime = 0;
 const playingSources = new Set();
 function stopAudioOut() {
@@ -128,6 +240,9 @@ function playPcmChunks(chunks) {
   try {
     if (!playCtx || playCtx.state === "closed") {
       playCtx = new AudioContext({ sampleRate: 24000 });
+      playMeter = playCtx.createAnalyser();
+      playMeter.fftSize = 512;
+      playMeter.connect(playCtx.destination);
       nextPlayTime = playCtx.currentTime;
     }
     if (playCtx.state === "suspended") playCtx.resume().catch(() => {});
@@ -145,7 +260,7 @@ function playPcmChunks(chunks) {
       for (let i = 0; i < len; i++) ch[i] = view.getInt16(i * 2, true) / 32768;
       const src = playCtx.createBufferSource();
       src.buffer = buf;
-      src.connect(playCtx.destination);
+      src.connect(playMeter);
       const startAt = Math.max(playCtx.currentTime + 0.015, nextPlayTime);
       src.start(startAt);
       nextPlayTime = startAt + buf.duration;
@@ -162,6 +277,8 @@ function reset() {
   stream?.getTracks().forEach((t) => t.stop());
   stream = null;
   voice = busy = compact = false;
+  sessionState = "idle";
+  closeConfirm();
   liveCaption = "";
   livePhase = "idle";
   lastCompactH = 124;
@@ -207,7 +324,11 @@ $("command").onsubmit = async (e) => {
   if (!$("settings").hidden) return;
   if (input.value.trim()) {
     sky.send("command", input.value);
+    const width = document.querySelector("main").offsetWidth;
+    sendOff(input.value);
     input.value = "";
+    narrow(document.querySelector("main"), width);
+    sky.send("draft", false);
     refresh();
   } else if (voice) sky.send("stop");
   else await beginVoice();
@@ -233,10 +354,20 @@ document.onkeydown = (e) => {
   if (e.isComposing) return;
   if (e.key === "Escape") {
     if (!$("settings").hidden) $("back").click();
-    else sky.send("hide");
+    // On Windows, Escape in this text box never counts toward stopping.
+    else if (
+      prefs?.platform !== "win32" ||
+      (!busy && !voice && sessionState === "idle")
+    )
+      sky.send("hide");
   }
 };
 function capture() {
+  if (display?.getVideoTracks()[0]?.readyState === "ended") {
+    display = null;
+    video.srcObject = null;
+    opening = null;
+  }
   if (opening) return opening;
   const v = version;
   opening = (async () => {
@@ -258,6 +389,30 @@ function capture() {
   return opening;
 }
 const frameCanvas = document.createElement("canvas");
+async function waitForVideoFrame(timeoutMs = 1000) {
+  if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0)
+    return;
+  await new Promise((resolve, reject) => {
+    const done = () => {
+      clearTimeout(timer);
+      video.removeEventListener("loadeddata", onReady);
+      resolve();
+    };
+    const onReady = () => {
+      if (
+        video.readyState >= 2 &&
+        video.videoWidth > 0 &&
+        video.videoHeight > 0
+      )
+        done();
+    };
+    const timer = setTimeout(() => {
+      video.removeEventListener("loadeddata", onReady);
+      reject(Error("Screen capture frame not ready."));
+    }, timeoutMs);
+    video.addEventListener("loadeddata", onReady);
+  });
+}
 async function media(kind, arg) {
   await capture();
   if (kind === "record") {
@@ -275,6 +430,7 @@ async function media(kind, arg) {
     });
     return blob.arrayBuffer();
   }
+  await waitForVideoFrame();
   const { videoWidth: w, videoHeight: h } = video;
   const isRegion = kind === "crop" || kind === "zoom";
   const c = isRegion ? document.createElement("canvas") : frameCanvas;
@@ -381,6 +537,19 @@ sky.on("ui", async (name, data) => {
     return;
   }
   switch (name) {
+    case "sessionState":
+      sessionState = data;
+      refresh();
+      break;
+    case "confirm":
+      showConfirm(data);
+      break;
+    case "confirmClear":
+      if (confirming?.id === data) closeConfirm();
+      break;
+    case "openSettings":
+      if ($("settings").hidden) openSettings();
+      break;
     case "compact":
       compact = !!data;
       refresh();

@@ -560,7 +560,7 @@ app
         assert.equal(bar.isResizable(), false);
         assert(
           await run(
-            '["response","prompt","gear","identity"].every(id=>getComputedStyle($(id)).display==="none")',
+            '["response","gear","identity"].every(id=>getComputedStyle($(id)).display==="none")',
           ),
         );
         assert(

@@ -60,6 +60,7 @@ const {
 } = require("./win-ui");
 const { isFullAccess, runTerminal } = require("./shell-tool");
 const {
+  interpolateArc,
   interpolateDrag,
   catmullRomPoints,
   mouseSpeed,
@@ -486,11 +487,11 @@ function showAiCursor(bounds, pt, opts = {}) {
   overlay.showInactive();
   const nx = Math.max(
     0,
-    Math.min(1000, Math.round(((pt.x - bounds.x) * 1000) / bounds.width)),
+    Math.min(1000, ((pt.x - bounds.x) * 1000) / bounds.width),
   );
   const ny = Math.max(
     0,
-    Math.min(1000, Math.round(((pt.y - bounds.y) * 1000) / bounds.height)),
+    Math.min(1000, ((pt.y - bounds.y) * 1000) / bounds.height),
   );
   overlay.webContents.send("aiCursor", { x: nx, y: ny, ...opts });
 }
@@ -1289,7 +1290,10 @@ async function runAct(steps, localOnly = false) {
         const p = toScreenPoint(bounds, s);
         const start = useWinBg ? virtualPt : last;
         const frames = vCursor ? pace.virtual : pace.travel;
-        for (const pt of interpolateDrag(start, p, frames)) {
+        const path = vCursor
+          ? interpolateArc(start, p, frames)
+          : interpolateDrag(start, p, frames);
+        for (const pt of path) {
           await check();
           targetPt = pt;
           if (!localOnly) showAiCursor(bounds, pt, { label: "Opensky" });
@@ -1357,32 +1361,6 @@ async function runAct(steps, localOnly = false) {
               );
             }
           }
-        }
-        if (!localOnly && bounds.width && bounds.height) {
-          const nx = Math.max(
-            0,
-            Math.min(
-              1000,
-              Math.round(((targetPt.x - bounds.x) * 1000) / bounds.width),
-            ),
-          );
-          const ny = Math.max(
-            0,
-            Math.min(
-              1000,
-              Math.round(((targetPt.y - bounds.y) * 1000) / bounds.height),
-            ),
-          );
-          mark({
-            action: "circle",
-            id: "aim-ring",
-            x: nx,
-            y: ny,
-            r: 22,
-            color: "#38bdf8",
-            strokeWidth: 4,
-            ttl: 950,
-          });
         }
         if (!localOnly)
           showAiCursor(bounds, targetPt, { clicking: true, label: "Opensky" });
