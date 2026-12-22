@@ -166,3 +166,15 @@ test("Alt+Tab twice means two windows back, not there and back again", () => {
     3,
   );
 });
+
+test("copy_text validates, describes, and is allowed without coordinates", () => {
+  const [step] = validate([{ action: "copy_text", text: "i_am_sam299" }]);
+  assert.deepEqual(step, { action: "copy_text", text: "i_am_sam299" });
+  assert.throws(() => validate([{ action: "copy_text" }]), /Invalid text/);
+  assert.throws(
+    () => validate([{ action: "copy_text", text: "" }]),
+    /Invalid text/,
+  );
+  assert.equal(describeStep(step), "Copying text");
+  assert.equal(evaluateStep(step, { platform: "win32" }).decision, "allow");
+});

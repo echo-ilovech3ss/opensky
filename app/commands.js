@@ -115,6 +115,7 @@ const actions = [
   "widget",
   "clear",
   "theme",
+  "copy_text",
   "copy_region",
   "record",
   "terminal",
@@ -231,7 +232,7 @@ const tool = {
             text: {
               type: "string",
               description:
-                "Literal typing, label, shortcut, https:// URL, or app name (listed aliases: " +
+                "Literal typing, copied text (copy_text), label, shortcut, https:// URL, or app name (listed aliases: " +
                 appNames.join(", ") +
                 `, plus any installed app like ${exampleApps}).`,
             },
@@ -607,7 +608,7 @@ function validate(steps) {
       s.text = chord;
     }
     if (
-      ["open", "type", "press", "terminal", "say"].includes(a) &&
+      ["open", "type", "press", "terminal", "say", "copy_text"].includes(a) &&
       (typeof s.text !== "string" || !s.text || s.text.length > 5000)
     )
       throw Error("Invalid text");

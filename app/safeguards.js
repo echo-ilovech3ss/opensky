@@ -27,6 +27,7 @@ const NON_MUTATING_ACTIONS = new Set([
   "zoom_inspect",
   "move",
   "scroll",
+  "copy_text",
   "copy_region",
   "record",
   "window",

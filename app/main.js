@@ -1120,6 +1120,7 @@ async function runAct(steps, localOnly = false) {
         "wait",
         "ui_tree",
         "zoom_inspect",
+        "copy_text",
       ].includes(s.action),
     notes,
     runStep: async (s, gate, observed) => {
@@ -1183,6 +1184,13 @@ async function runAct(steps, localOnly = false) {
         } else {
           notes.push("Zoom capture unavailable.");
         }
+        return true;
+      }
+      if (a === "copy_text") {
+        const text = String(s.text);
+        clipboard.writeText(text);
+        notes.push(`Copied ${text.length} chars to clipboard.`);
+        result = "Copied text to clipboard";
         return true;
       }
       if (a === "copy_region") {

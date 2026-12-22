@@ -538,6 +538,8 @@ function summarizeStep(s) {
       return `press(${JSON.stringify(s.text)}${s.repeat > 1 ? ` x${s.repeat}` : ""})`;
     case "type":
       return `type(${JSON.stringify(String(s.text).slice(0, 40))})`;
+    case "copy_text":
+      return `copy_text(${JSON.stringify(String(s.text ?? "").slice(0, 40))})`;
     case "click":
     case "double_click":
     case "right_click":
@@ -619,6 +621,8 @@ function describeStep(s) {
       return "Running a command";
     case "record":
       return "Recording the screen";
+    case "copy_text":
+      return "Copying text";
     case "copy_region":
       return "Copying the picture";
     default:
