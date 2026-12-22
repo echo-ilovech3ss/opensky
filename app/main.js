@@ -84,7 +84,15 @@ const {
   movedDuringAction,
   watchMovement,
   alignWindowsPointer,
+  createSyntheticInputTracker,
 } = require("./input-guard");
+const {
+  evaluateStep,
+  targetFingerprint,
+  formatCancelMessage,
+  ConfirmManager,
+} = require("./safeguards");
+const { TakeoverController, TAKEOVER_MESSAGE } = require("./takeover");
 const { language, translate } = require("./i18n");
 let locale = "en";
 const tr = (text) => translate(locale, text);
@@ -256,7 +264,176 @@ let config = {},
   configPath,
   shortcut;
 const ui = (name, data) =>
-  !bar.isDestroyed() && bar.webContents.send("ui", name, data);
+  bar && !bar.isDestroyed() && bar.webContents.send("ui", name, data);
+const setSessionState = (state) => ui("sessionState", state);
+const syntheticInput = createSyntheticInputTracker();
+const confirms = new ConfirmManager({
+  sendUi: (name, data) => ui(name, data),
+  isUiAvailable: () =>
+    !!bar && !bar.isDestroyed() && !bar.webContents.isCrashed?.(),
+  onState: (state) => setSessionState(state),
+  log: logEvent,
+});
+const takeover = new TakeoverController({
+  getPointerMode: () => config.pointerMode,
+  getCursor: async () => cursor(),
+  isTyping: () => syntheticInput.isUserTyping(driver.typing),
+  isBarFocused: () => !!bar && !bar.isDestroyed() && bar.isFocused(),
+  onState: (state) => setSessionState(state),
+  onPause: ({ reason }) => {
+    confirms.cancelAll("takeover");
+    disarm();
+    busy = false;
+    status(reason || TAKEOVER_MESSAGE);
+    ui("busy", false);
+  },
+  onResume: () => {
+    if (!live || typeof live.setPaused !== "function") return;
+    busy = true;
+    ui("busy", true);
+    setSessionState("working");
+    status("Resuming…");
+    Promise.resolve(live.setPaused(false)).then(
+      (resumed) => {
+        if (!resumed) {
+          busy = false;
+          ui("busy", false);
+          setSessionState("idle");
+        }
+      },
+      (err) => stop(err?.message || "Could not resume task."),
+    );
+  },
+  onCancel: () => {
+    setSessionState("idle");
+  },
+});
+function handleTakeover(current = null) {
+  if (live && typeof live.setPaused === "function") {
+    const goal = live.task?.goal || live.turn?.request || "";
+    takeover.pause({ reason: TAKEOVER_MESSAGE, goal, cursor: current });
+    live.setPaused(true);
+    return true;
+  }
+  live?.interrupt();
+  finish(TAKEOVER_MESSAGE);
+  return false;
+}
+function takeoverError() {
+  const err = Error(TAKEOVER_MESSAGE);
+  err.code = "TAKEOVER";
+  return err;
+}
+function activeAppHint() {
+  if (typeof driver.activeApp === "function") return driver.activeApp() || "";
+  if (typeof driver.active?.() === "string") return driver.active() || "";
+  return lastUiTree?.app || "";
+}
+function activeTitleHint() {
+  if (typeof driver.activeTitle === "function")
+    return driver.activeTitle() || "";
+  return lastUiTree?.window || "";
+}
+async function resolveSafeguardTarget(s, bounds, current, localOnly) {
+  let element = null;
+  let point = null;
+  if (s.match && (s.action === "click" || s.action === "double_click")) {
+    element = resolveTargetByText(lastUiTree, s.match);
+    if (element) {
+      s.x = element.x;
+      s.y = element.y;
+      s.target = element.id;
+    }
+  }
+  if (
+    !element &&
+    s.target != null &&
+    (s.action === "click" || s.action === "double_click")
+  ) {
+    element = resolveTarget(lastUiTree, s.target);
+    if (element) {
+      s.x = element.x;
+      s.y = element.y;
+    }
+  }
+  let hit = null;
+  if (s.action === "click" || s.action === "double_click") {
+    point = s.x != null && s.y != null ? toScreenPoint(bounds, s) : current;
+    if (!localOnly && (mac || process.platform === "win32") && point) {
+      hit = mac
+        ? await hitTestUi(bounds, point)
+        : await hitTestWinUi(bounds, point);
+    }
+  }
+  return {
+    point,
+    hit,
+    ctx: {
+      hit,
+      element,
+      tree: lastUiTree,
+      activeApp: activeAppHint(),
+      activeTitle: activeTitleHint(),
+      platform: process.platform,
+    },
+  };
+}
+async function gateStep(s, bounds, current, token, localOnly) {
+  const { hit, ctx, point } = await resolveSafeguardTarget(
+    s,
+    bounds,
+    current,
+    localOnly,
+  );
+  if (token !== epoch) throw Error("Cancelled");
+  const verdict = evaluateStep(s, ctx);
+  if (verdict.decision === "allow") return { allowed: true, hit };
+  if (verdict.decision === "block") {
+    logEvent("safeguard-block", {
+      action: s.action,
+      kind: verdict.kind,
+      reason: verdict.reason,
+    });
+    return { allowed: false, message: verdict.reason, hit };
+  }
+  logEvent("safeguard-confirm", {
+    action: s.action,
+    kind: verdict.kind,
+    title: verdict.title,
+    requiresApproval: verdict.requiresApproval,
+  });
+  const outcome = await confirms.request(verdict);
+  if (!outcome.allowed) {
+    return {
+      allowed: false,
+      message: formatCancelMessage(verdict, outcome.by),
+      hit,
+    };
+  }
+  if (token !== epoch) throw Error("Cancelled");
+  if (takeover.paused) {
+    return {
+      allowed: false,
+      message: formatCancelMessage(verdict, "takeover"),
+      hit,
+    };
+  }
+  // Re-verify the target did not shift while waiting for user approval.
+  const fresh = await resolveSafeguardTarget(s, bounds, current, localOnly);
+  if (targetFingerprint(s, fresh.ctx) !== verdict.targetFingerprint) {
+    logEvent("safeguard-target-changed", {
+      action: s.action,
+      kind: verdict.kind,
+    });
+    return {
+      allowed: false,
+      message: formatCancelMessage(verdict, "target-changed"),
+      hit: fresh.hit,
+    };
+  }
+  return { allowed: true, hit: fresh.hit, point };
+}
+ipcMain.on("confirm", (_, id, choice) => confirms.handleResponse(id, choice));
 const status = (text) => ui("status", text);
 const primary = () => screen.getPrimaryDisplay();
 const apiKey = () => readKey(provider(), config, safeStorage);
@@ -493,6 +670,9 @@ function showCaption(text, phase = "working") {
   overlay.webContents.send("caption", { text: clean, phase });
 }
 function stop(message = "") {
+  takeover.cancel("stop");
+  confirms.cancelAll("stop");
+  syntheticInput.reset();
   shortcuts.reset();
   clearTimeout(idleTimer);
   stopNativeMic();
@@ -506,6 +686,7 @@ function stop(message = "") {
   visibility?.restore();
   tray?.setToolTip("Opensky");
   globalShortcut.unregister("Escape");
+  setSessionState("idle");
   ui("reset");
   status(message);
 }
@@ -569,10 +750,12 @@ function arm() {
         moved = watchMovement(config.pointerMode);
         return;
       }
-      if (useVirtualCursor() && !bar.isFocused()) return;
-      if (moved(current) || driver.typing() || bar.isFocused()) {
-        live?.interrupt();
-        finish("Paused · You took control");
+      if (
+        moved(current) ||
+        syntheticInput.isUserTyping(driver.typing) ||
+        bar.isFocused()
+      ) {
+        handleTakeover(current);
       }
     },
     driver.hypr ? 140 : 45,
@@ -726,12 +909,24 @@ async function openProgram(name, targetApp = null) {
   return "Could not open " + name + ".";
 }
 async function act(steps, localOnly = false) {
+  try {
+    return await runAct(steps, localOnly);
+  } catch (err) {
+    if (err?.code === "TAKEOVER" && !localOnly && live?.setPaused) {
+      handleTakeover(await cursor().catch(() => null));
+      return "Paused · You took control. Waiting for the user to finish before resuming with a fresh screenshot.";
+    }
+    throw err;
+  }
+}
+async function runAct(steps, localOnly = false) {
   disarm();
   if (!localOnly) shortcuts.reset();
   const token = epoch;
   const bounds = driver.hypr ? await driver.monitor() : primary().bounds;
   const mode = pointerMode(config.pointerMode);
   let last = await cursor(),
+    virtualPt = last,
     result = "";
   const notes = [];
   let lastClickHit = null;
@@ -755,9 +950,12 @@ async function act(steps, localOnly = false) {
     const current = await cursor();
     if (token !== epoch) throw Error("Cancelled");
     if (steered) last = current;
-    if (bar.isFocused()) throw Error("Paused · You took control");
-    if (!vCursor && (movedDuringAction(mode, last, current) || driver.typing()))
-      throw Error("Paused · You took control");
+    if (bar.isFocused()) throw takeoverError();
+    if (
+      movedDuringAction(mode, last, current) ||
+      syntheticInput.isUserTyping(driver.typing)
+    )
+      throw takeoverError();
     return current;
   };
   for (const s of validate(steps)) {
@@ -779,6 +977,14 @@ async function act(steps, localOnly = false) {
       ].includes(a)
     )
       observed = await check();
+    // Deterministic pre-action safeguard gate (covers clicks via hit-test,
+    // chords, chat newlines, and terminal commands; never bypassed by Full Access).
+    const gate = await gateStep(s, bounds, observed || last, token, localOnly);
+    if (!gate.allowed) {
+      notes.push(gate.message);
+      continue;
+    }
+    const preHit = gate.hit || null;
     status(a.replaceAll("_", " ") + "…");
     if (
       !overlayActions.includes(a) &&
@@ -922,13 +1128,17 @@ async function act(steps, localOnly = false) {
         mac || driver.hypr ? pt : screen.dipToScreenPoint(pt);
       const p0 = pts[0];
       const moveFrames = config.slow ? 18 : 10;
-      const startPt = last;
+      const startPt = useWinBg ? virtualPt : last;
       for (const pt of interpolateDrag(startPt, p0, moveFrames)) {
         await check();
-        last = pt;
-        if (!localOnly) showAiCursor(bounds, last, { label: "Opensky" });
-        if (useWinBg) driver.bgMove?.(mapPoint(last));
-        else await driver.move(mapPoint(last));
+        if (!localOnly) showAiCursor(bounds, pt, { label: "Opensky" });
+        if (useWinBg) {
+          virtualPt = pt;
+          driver.bgMove?.(mapPoint(pt));
+        } else {
+          last = pt;
+          await driver.move(mapPoint(pt));
+        }
         await delay(config.slow ? 10 : 6);
       }
       if (!useWinBg && visibility.park(last)) await delay(30);
@@ -949,14 +1159,15 @@ async function act(steps, localOnly = false) {
         const savedPhysical =
           !useWinBg && vCursor ? driver.getCursorPos?.() : null;
         const execDrag = async (mask = 0) => {
-          last = p0;
+          let dragPt = p0;
+          if (!useWinBg) last = p0;
           if (!localOnly)
-            showAiCursor(bounds, last, {
+            showAiCursor(bounds, dragPt, {
               dragging: true,
               trailReset: true,
               label: "Dragging",
             });
-          sendDown(last, mask);
+          sendDown(dragPt, mask);
           try {
             await delay(14);
             for (let k = 1; k < pts.length; k++) {
@@ -972,19 +1183,21 @@ async function act(steps, localOnly = false) {
                   : Math.max(2, Math.min(6, Math.ceil(dist / 14)));
               for (const pt of interpolateDrag(from, to, segFrames)) {
                 await check();
-                last = pt;
+                dragPt = pt;
                 if (!localOnly)
-                  showAiCursor(bounds, last, {
+                  showAiCursor(bounds, dragPt, {
                     dragging: true,
                     label: "Dragging",
                   });
-                sendDrag(last, mask);
+                if (useWinBg) virtualPt = pt;
+                else last = pt;
+                sendDrag(dragPt, mask);
                 await delay(config.slow ? 11 : 7);
               }
             }
           } finally {
-            sendUp(last, mask);
-            if (!localOnly) showAiCursor(bounds, last, { label: "Opensky" });
+            sendUp(dragPt, mask);
+            if (!localOnly) showAiCursor(bounds, dragPt, { label: "Opensky" });
             if (savedPhysical) {
               try {
                 driver.move(savedPhysical);
@@ -993,7 +1206,12 @@ async function act(steps, localOnly = false) {
           }
         };
         if (useWinBg) await execDrag(0);
-        else await driver.holdModifiers(s.modifiers || [], execDrag);
+        else {
+          await syntheticInput.withModifier(() =>
+            driver.holdModifiers(s.modifiers || [], execDrag),
+          );
+          if (savedPhysical) last = await cursor();
+        }
       }
       if (!localOnly) await delay(config.slow ? 140 : 25);
       continue;
@@ -1023,22 +1241,26 @@ async function act(steps, localOnly = false) {
         continue;
       }
     }
+    let targetPt = useWinBg ? virtualPt : last;
     if (s.x != null && (a === "move" || pointerInput)) {
       const p = toScreenPoint(bounds, s);
-      const start = last;
+      const start = useWinBg ? virtualPt : last;
       const frames = config.slow ? 16 : useVirtualCursor() ? 10 : 1;
       for (const pt of interpolateDrag(start, p, frames)) {
         await check();
-        last = pt;
-        if (!localOnly) showAiCursor(bounds, last, { label: "Opensky" });
-        if (useWinBg)
+        targetPt = pt;
+        if (!localOnly) showAiCursor(bounds, pt, { label: "Opensky" });
+        if (useWinBg) {
+          virtualPt = pt;
           driver.bgMove?.(
-            mac || driver.hypr ? last : screen.dipToScreenPoint(last),
+            mac || driver.hypr ? pt : screen.dipToScreenPoint(pt),
           );
-        else
+        } else {
+          last = pt;
           await driver.move(
-            mac || driver.hypr ? last : screen.dipToScreenPoint(last),
+            mac || driver.hypr ? pt : screen.dipToScreenPoint(pt),
           );
+        }
         if (frames > 1) await delay(config.slow ? 11 : 6);
       }
       if (frames === 1 && !a.includes("click")) await delay(25);
@@ -1065,9 +1287,11 @@ async function act(steps, localOnly = false) {
       let hit = null;
       typeBlocked = false;
       if (!localOnly && (mac || process.platform === "win32")) {
-        hit = mac
-          ? await hitTestUi(bounds, last)
-          : await hitTestWinUi(bounds, last);
+        hit =
+          preHit ||
+          (mac
+            ? await hitTestUi(bounds, targetPt)
+            : await hitTestWinUi(bounds, targetPt));
         lastClickHit = hit;
         const note = formatHitNote(s, hit);
         if (note) notes.push(note);
@@ -1096,14 +1320,14 @@ async function act(steps, localOnly = false) {
           0,
           Math.min(
             1000,
-            Math.round(((last.x - bounds.x) * 1000) / bounds.width),
+            Math.round(((targetPt.x - bounds.x) * 1000) / bounds.width),
           ),
         );
         const ny = Math.max(
           0,
           Math.min(
             1000,
-            Math.round(((last.y - bounds.y) * 1000) / bounds.height),
+            Math.round(((targetPt.y - bounds.y) * 1000) / bounds.height),
           ),
         );
         mark({
@@ -1118,9 +1342,9 @@ async function act(steps, localOnly = false) {
         });
       }
       if (!localOnly)
-        showAiCursor(bounds, last, { clicking: true, label: "Opensky" });
+        showAiCursor(bounds, targetPt, { clicking: true, label: "Opensky" });
       if (useWinBg) {
-        const phys = screen.dipToScreenPoint(last);
+        const phys = screen.dipToScreenPoint(targetPt);
         driver.bgClick(
           phys,
           a === "right_click" ? "right" : "left",
@@ -1163,7 +1387,7 @@ async function act(steps, localOnly = false) {
         for (let r = 0; r < times; r++) {
           if (token !== epoch) throw Error("Cancelled");
           try {
-            await driver.press(s.text);
+            await syntheticInput.withKey(() => driver.press(s.text));
           } catch (e) {
             if (/Unsupported shortcut/.test(e.message)) {
               result = `Unsupported shortcut "${s.text}". Use primary, shift, ctrl, alt, enter, tab, escape, space, up/down/left/right, or a-z/0-9.`;
@@ -1200,7 +1424,7 @@ async function act(steps, localOnly = false) {
       typeBlocked = false;
       for (const chunk of linux ? [s.text] : s.text.match(/.{1,60}/gsu)) {
         await check();
-        await driver.type(chunk);
+        await syntheticInput.withKey(() => driver.type(chunk));
         await delay(12);
       }
     }
@@ -1554,6 +1778,8 @@ ipcMain.on("warm", () => {
 });
 ipcMain.on("command", async (_, input) => {
   if (!input.trim()) return;
+  takeover.cancel("new-request");
+  confirms.cancelAll("new-request");
   // Typed input during a Gemini task steers the task instead of cancelling it.
   if (live?.steer?.(input)) {
     steeredAt = Date.now();
@@ -1703,7 +1929,13 @@ else
       else position(bar.getBounds().height);
     });
     bar.once("ready-to-show", show);
+    bar.webContents.on("render-process-gone", () => {
+      confirms.cancelAll("missing-ui");
+      takeover.dispose();
+    });
     bar.on("closed", () => {
+      takeover.dispose();
+      confirms.cancelAll("missing-ui");
       disarm();
       stopNativeMic();
       clearTimeout(clearMarks);

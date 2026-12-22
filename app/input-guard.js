@@ -58,14 +58,61 @@ function alignWindowsPointer(target, current, screen, move, mode) {
   throw Error("Paused · The pointer moved off target");
 }
 
-function windowsTyping(held) {
+function windowsTyping(held, ignoredVks = null) {
   for (let vk = 8; vk < 223; vk++) {
     // VK_GAMEPAD_A through VK_GAMEPAD_RIGHT_THUMBSTICK_LEFT are controller
     // states. A separately mapped keyboard key still counts as typing.
     if (vk >= 0xc3 && vk <= 0xda) continue;
+    if (ignoredVks && ignoredVks.has(vk)) continue;
     if (held(vk) < 0) return true;
   }
   return false;
+}
+
+// Tracks OpenSky's own injected keyboard input so synthetic keystrokes and
+// held drag modifiers never trigger a false user takeover on Windows/macOS.
+function createSyntheticInputTracker({
+  now = () => Date.now(),
+  graceMs = 60,
+} = {}) {
+  let keyUntil = -Infinity;
+  let keyDepth = 0;
+  let modifierDepth = 0;
+  return {
+    markKey(ms = graceMs) {
+      keyUntil = Math.max(keyUntil, now() + Math.max(0, ms));
+    },
+    async withKey(fn, ms = graceMs) {
+      keyDepth++;
+      try {
+        return await fn();
+      } finally {
+        keyDepth = Math.max(0, keyDepth - 1);
+        keyUntil = Math.max(keyUntil, now() + Math.max(0, ms));
+      }
+    },
+    async withModifier(fn, ms = graceMs) {
+      modifierDepth++;
+      try {
+        return await fn();
+      } finally {
+        modifierDepth = Math.max(0, modifierDepth - 1);
+        keyUntil = Math.max(keyUntil, now() + Math.max(0, ms));
+      }
+    },
+    isSuppressed(at = now()) {
+      return keyDepth > 0 || modifierDepth > 0 || at < keyUntil;
+    },
+    isUserTyping(typingFn, at = now()) {
+      if (this.isSuppressed(at)) return false;
+      return !!typingFn();
+    },
+    reset() {
+      keyUntil = -Infinity;
+      keyDepth = 0;
+      modifierDepth = 0;
+    },
+  };
 }
 
 module.exports = {
@@ -74,4 +121,5 @@ module.exports = {
   watchMovement,
   alignWindowsPointer,
   windowsTyping,
+  createSyntheticInputTracker,
 };
