@@ -101,3 +101,18 @@
 .circle span {
   transform: translateY(-110%);
 }
+.theme-color
+  :is(.label span, .box span, .circle span, .sky-badge, #sky-caption),
+.theme-color :is(.widget, .widget-text, .widget-items li) {
+  color: var(--theme-color) !important;
+}
+.theme-color .draw text {
+  fill: var(--theme-color);
+}
+.theme-bg :is(.label span, .box span, .circle span, .sky-badge, #sky-caption),
+.theme-bg .widget {
+  background: var(--theme-bg) !important;
+}
+.theme-bg .label::before {
+  background: var(--theme-bg);
+}

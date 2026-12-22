@@ -108,6 +108,7 @@ const actions = [
   "draw",
   "widget",
   "clear",
+  "theme",
   "copy_region",
   "record",
   "terminal",
@@ -196,7 +197,7 @@ const shapeSchema = {
 const tool = {
   type: "function",
   name: "desktop",
-  description: `Perform 1–${maxSteps} ordered actions per call, including waits, drags, window tiling, ui_tree, zoom_inspect (lossless Retina closeup with 0–1000 coordinate rulers), and rich screen drawings/HUD widgets. Coordinates and dimensions use 0 to 1000 on each axis. Inspect the new screen before the next batch.`,
+  description: `Perform 1–${maxSteps} ordered actions per call, including waits, drags, window tiling, ui_tree, zoom_inspect (lossless Retina closeup with 0–1000 coordinate rulers), and rich screen drawings/HUD widgets. Use theme with color and/or bg to change your on-screen text for the session, or text:'reset' to restore it. Coordinates and dimensions use 0 to 1000 on each axis. Inspect the new screen before the next batch.`,
   parameters: {
     type: "object",
     required: ["steps"],
@@ -623,6 +624,11 @@ function validate(steps) {
         s.emoji.length <= 32;
       if (!hasText && !hasEmoji) throw Error("Invalid text");
     }
+    if (
+      a === "theme" &&
+      (s.text != null ? s.text !== "reset" : !s.color && !s.bg)
+    )
+      throw Error("Choose a text or background color, or reset");
     if (a === "open" && !validOpenTarget(s.text))
       throw Error("Unsupported app");
     if (

@@ -619,6 +619,8 @@ window.addEventListener("focus", () => {
 });
 function closeSettings() {
   generation++;
+  stopRecording();
+  armReset(false);
   $("settings").hidden = true;
   $("command").hidden = false;
   $("identity").hidden = !prefs?.onboarded;
@@ -638,7 +640,10 @@ async function openSettings(saved, reconnect = false) {
     : tr("Manage your connection and desktop access.");
   $("command").hidden = $("identity").hidden = true;
   $("settings").hidden = false;
+  stopRecording();
   $("shortcut").textContent = prefs.shortcut;
+  showPreferences(false);
+  armReset(false);
   $("pointerMode").value = prefs.pointerMode;
   $("appVersion").textContent = "Opensky " + prefs.version;
   $("updateRow").hidden = !prefs.packaged;
@@ -652,7 +657,9 @@ async function openSettings(saved, reconnect = false) {
   $("virtualCursor").checked = prefs.virtualCursor !== false;
   $("thinkingLevel").value = prefs.thinkingLevel || "";
   $("proactiveVideo").checked = !!prefs.proactiveVideo;
-  $("slow").checked = prefs.slow;
+  $("mouseSpeed").value = prefs.mouseSpeed;
+  $("modelSpeed").value = prefs.modelSpeed;
+  $("keepFocus").value = prefs.keepFocus;
   $("autoListen").checked = prefs.autoListen;
   tabs("Connection");
   sky.send("resize", document.querySelector("main").offsetHeight + 32);
@@ -724,7 +731,9 @@ async function save(listen) {
       virtualCursor: $("virtualCursor").checked,
       thinkingLevel: $("thinkingLevel").value,
       proactiveVideo: $("proactiveVideo").checked,
-      slow: $("slow").checked,
+      mouseSpeed: $("mouseSpeed").value,
+      modelSpeed: $("modelSpeed").value,
+      keepFocus: $("keepFocus").value,
       autoListen: canSpeak() && $("autoListen").checked && (!first || start),
     });
     applyLanguage(prefs);
@@ -768,6 +777,84 @@ $("checkUpdates").onclick = async () => {
     warning(message(e));
   }
 };
+function showPreferences(open) {
+  $("preferences").hidden = !open;
+  $("editPreferences").setAttribute("aria-expanded", String(open));
+  $("editPreferences").textContent = open ? tr("Done") : tr("Edit…");
+}
+$("editPreferences").onclick = () => {
+  showPreferences($("preferences").hidden);
+  if (!$("preferences").hidden) $("preferences").focus();
+};
+let recordingShortcut = false;
+const shortcutHint = $("shortcutHint").textContent.trim().replace(/\s+/g, " ");
+function stopRecording() {
+  if (!recordingShortcut) return;
+  recordingShortcut = false;
+  $("shortcut").textContent = prefs.shortcut;
+  $("shortcutHint").textContent = tr(shortcutHint);
+  sky.invoke("recordShortcut", false);
+}
+$("shortcut").onclick = async () => {
+  if (recordingShortcut) return stopRecording();
+  recordingShortcut = true;
+  $("shortcut").textContent = tr("Press a shortcut…");
+  $("shortcutHint").textContent = tr("Press Esc to keep the current shortcut.");
+  // Otherwise pressing the current shortcut would close this window.
+  await sky.invoke("recordShortcut", true);
+};
+$("shortcut").onblur = stopRecording;
+function acceleratorFor(event) {
+  const arrow = /^Arrow(.+)$/.exec(event.code);
+  const key = arrow ? arrow[1] : event.code.replace(/^(?:Key|Digit)(?=.$)/, "");
+  if (/^(?:Control|Shift|Alt|Meta|OS)/.test(key)) return "";
+  return [
+    event.ctrlKey && "Control",
+    event.altKey && "Alt",
+    event.shiftKey && "Shift",
+    event.metaKey && "Super",
+    key,
+  ]
+    .filter(Boolean)
+    .join("+");
+}
+$("shortcut").onkeydown = async (event) => {
+  if (!recordingShortcut) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (event.key === "Escape") return stopRecording();
+  const accelerator = acceleratorFor(event);
+  if (!accelerator || event.repeat) return;
+  try {
+    prefs.shortcut = await sky.invoke("openShortcut", accelerator);
+    stopRecording();
+  } catch (e) {
+    $("shortcutHint").textContent = tr(message(e));
+  }
+};
+let resetArmed = false;
+function armReset(armed) {
+  resetArmed = armed;
+  $("resetMemory").textContent = armed
+    ? tr("Erase everything?")
+    : tr("Reset memory");
+  $("resetMemory").classList.toggle("danger", armed);
+}
+$("resetMemory").onclick = async () => {
+  if (!resetArmed) return armReset(true);
+  $("resetMemory").disabled = true;
+  try {
+    await sky.invoke("resetMemory");
+    armReset(false);
+    $("resetMemory").textContent = tr("Memory erased");
+  } catch (e) {
+    armReset(false);
+    warning(message(e));
+  } finally {
+    $("resetMemory").disabled = false;
+  }
+};
+$("resetMemory").onblur = () => armReset(false);
 $("pointerMode").onchange = async () => {
   const select = $("pointerMode");
   select.disabled = true;

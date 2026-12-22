@@ -405,12 +405,16 @@ body.compact main {
 body.compact #command {
   padding: 7px 7px 7px 14px;
   gap: 7px;
-  align-items: flex-start;
+  align-items: center;
+  flex-wrap: wrap;
+}
+/* The text box stays available during a voice session. */
+body.compact #prompt {
+  flex: 1 1 120px;
 }
 body.compact #command button {
   margin-top: 0;
 }
-body.compact #prompt,
 body.compact #gear,
 body.compact .brand-mark,
 body.compact #response,
@@ -421,9 +425,8 @@ body.compact #voiceCaption {
   display: -webkit-box !important;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 4;
-  flex: 1;
+  flex: 1 1 100%;
   min-width: 0;
-  max-width: 268px;
   padding-top: 4px;
   font-size: 13px;
   line-height: 1.38;
@@ -433,7 +436,6 @@ body.compact #voiceCaption {
   white-space: normal;
   overflow-wrap: anywhere;
   overflow: hidden;
-  direction: ltr;
 }
 body.compact #command #stop,
 body.compact #command #go {
@@ -450,6 +452,55 @@ body.compact #command #go:hover {
   background: var(--surface-4);
 }
 
+#confirm {
+  border-top: 1px solid var(--line);
+  padding: 11px 14px 12px;
+}
+#confirmTitle {
+  display: block;
+  font-weight: 650;
+}
+#confirmDetail {
+  margin: 2px 0 9px;
+  max-height: 76px;
+  overflow: auto;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.confirm-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+#confirmTimer {
+  flex: 1;
+  color: var(--warning-text);
+  font-variant-numeric: tabular-nums;
+}
+#confirmCancel,
+#shortcut,
+#editPreferences,
+#resetMemory {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+#confirmAllow:disabled {
+  opacity: 0.5;
+}
+#resetMemory.danger {
+  background: var(--danger);
+  color: #ffffff;
+}
+button:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 2px;
+}
+body[data-state="paused"] #state,
+body[data-state="confirming"] #state,
+body[data-state="paused"].compact #voiceCaption,
+body[data-state="confirming"].compact #voiceCaption {
+  color: var(--warning);
+}
 #response,
 #settings {
   border-top: 1px solid var(--line);

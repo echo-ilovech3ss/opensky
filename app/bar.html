@@ -36,7 +36,7 @@
         <input
           id="prompt"
           dir="auto"
-          placeholder="Ask Opensky to do something…"
+          placeholder="Talk or type"
           autocomplete="off"
           aria-label="Command"
         />
@@ -68,6 +68,23 @@
           ><span class="waves"><i></i><i></i><i></i><i></i><i></i></span>
         </button>
       </form>
+      <section
+        id="confirm"
+        role="alertdialog"
+        aria-labelledby="confirmTitle"
+        aria-describedby="confirmDetail"
+        hidden
+      >
+        <strong id="confirmTitle"></strong>
+        <p id="confirmDetail" dir="auto"></p>
+        <div class="confirm-actions">
+          <span id="confirmTimer" role="timer"></span>
+          <button type="button" id="confirmCancel">Cancel</button
+          ><button type="button" id="confirmAllow" class="primary">
+            Allow
+          </button>
+        </div>
+      </section>
       <section id="response" hidden>
         <div role="status" id="answer" dir="auto"></div>
         <button id="dismiss" title="Dismiss">×</button>
@@ -283,7 +300,67 @@
         </section>
         <section id="optionsPage" hidden>
           <div class="row">
-            <label>Show Opensky</label><kbd id="shortcut"></kbd>
+            <span id="shortcutLabel">Open Opensky</span>
+            <button
+              type="button"
+              id="shortcut"
+              aria-describedby="shortcutHint"
+            ></button>
+          </div>
+          <p id="shortcutHint" aria-live="polite">
+            Press it again to exit. Click to record a different shortcut.
+          </p>
+          <div class="row">
+            <span>Custom instructions</span>
+            <button
+              type="button"
+              id="editPreferences"
+              aria-expanded="false"
+              aria-controls="preferences"
+            >
+              Edit…
+            </button>
+          </div>
+          <textarea
+            id="preferences"
+            dir="auto"
+            maxlength="3000"
+            aria-label="Custom instructions"
+            placeholder="How should Opensky work with you?"
+            rows="4"
+            hidden
+          ></textarea>
+          <label class="row" for="modelSpeed">
+            Model speed
+            <select id="modelSpeed" aria-describedby="modelSpeedHint">
+              <option value="default">Default</option>
+              <option value="fastest">Fastest</option>
+            </select>
+          </label>
+          <p id="modelSpeedHint">
+            For Gemini 4 Live. Applies next time you stop Opensky.
+          </p>
+          <label class="row" for="mouseSpeed">
+            Mouse speed
+            <select id="mouseSpeed">
+              <option value="slow">Slow</option>
+              <option value="normal">Normal</option>
+              <option value="fast">Fast</option>
+              <option value="instant">Instant</option>
+            </select>
+          </label>
+          <label class="row" for="keepFocus">
+            Keep focus in Opensky
+            <select id="keepFocus" aria-describedby="keepFocusHint">
+              <option value="automatic">Automatic</option>
+              <option value="on">On</option>
+              <option value="off">Off</option>
+            </select>
+          </label>
+          <p id="keepFocusHint">Type to Opensky while it controls your apps.</p>
+          <div class="row">
+            <span>Memory</span>
+            <button type="button" id="resetMemory">Reset memory</button>
           </div>
           <label class="row" for="pointerMode">
             Pointer tolerance
@@ -309,22 +386,14 @@
               type="checkbox"
               id="automaticUpdates"
           /></label>
-          <label for="preferences">Custom instructions</label>
-          <textarea
-            id="preferences"
-            dir="auto"
-            maxlength="3000"
-            placeholder="How should Opensky work with you?"
-            rows="3"
-          ></textarea>
           <label class="row"
             >Full Access Override (terminal & fewer pauses)
             <input type="checkbox" id="fullAccess"
           /></label>
           <p>
             Allows Opensky to run shell commands via the terminal tool and skip
-            routine confirmation pauses. Every command is logged to opensky.log.
-            Esc twice always stops immediately.
+            routine confirmation pauses. Permanent deletions and purchases still
+            ask first. Every command is logged to opensky.log.
           </p>
           <label class="row"
             >Use independent AI cursor (don't move my mouse)
@@ -337,7 +406,7 @@
           </p>
           <label for="thinkingLevel">Gemini 4 Live thinking depth</label>
           <select id="thinkingLevel">
-            <option value="">Default (fastest)</option>
+            <option value="">Follow model speed</option>
             <option value="MINIMAL">Minimal (ultra-low latency)</option>
             <option value="LOW">Low (balanced reasoning)</option>
             <option value="MEDIUM">Medium (deeper planning)</option>
@@ -351,9 +420,6 @@
             Lets Gemini 4 Live speak up when important screen changes occur
             without waiting to be prompted.
           </p>
-          <label class="row"
-            >Slower mouse movement <input type="checkbox" id="slow"
-          /></label>
           <p>
             While working, Opensky moves to the tray. Use the shortcut to bring
             it back, or choose Stop from the tray.

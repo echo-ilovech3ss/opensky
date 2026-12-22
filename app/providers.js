@@ -1,3 +1,5 @@
+const { mouseSpeed } = require("./motion");
+const { focusMode } = require("./session-controls");
 const { languageCode } = require("./languages");
 const { localModel, studioId } = require("./local-services");
 const { normalizeBaseUrl } = require("./gateway-url");
@@ -116,11 +118,21 @@ function saveConfig(config, prefs, storage, env = process.env) {
     throw Error("Use a locally installed model.");
   if (liveModels[id] && !liveModels[id].includes(model))
     throw Error("Select a supported Gemini Live model.");
+  const mouse = mouseSpeed({
+    mouseSpeed: prefs.mouseSpeed ?? config.mouseSpeed,
+    slow: prefs.slow ?? config.slow,
+  });
   const next = {
     ...config,
     provider: id,
     models: { ...config.models, [id]: model },
-    slow: !!prefs.slow,
+    slow: mouse === "slow",
+    mouseSpeed: mouse,
+    modelSpeed:
+      (prefs.modelSpeed ?? config.modelSpeed) === "fastest"
+        ? "fastest"
+        : "default",
+    keepFocus: focusMode(prefs.keepFocus ?? config.keepFocus),
     localVoice:
       id === "chatgpt" && typeof prefs.localVoice === "boolean"
         ? prefs.localVoice

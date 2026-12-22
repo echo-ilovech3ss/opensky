@@ -321,6 +321,21 @@ function buildWidget(el, s) {
   el.style.top = top + "px";
 }
 
+// Session colors win over each mark's own, so "yellow on black" applies to
+// text already on screen and to whatever the model draws next.
+sky.on("theme", ({ color = "", bg = "" } = {}) => {
+  const root = document.documentElement;
+  root.classList.toggle("theme-color", !!color);
+  root.classList.toggle("theme-bg", !!bg);
+  root.style.setProperty("--theme-color", color);
+  root.style.setProperty("--theme-bg", bg);
+});
+
+// Long enough to read, without leaving a short update on screen.
+function captionTime(text, phase) {
+  const reading = 2500 + text.length * 65;
+  return Math.max(phase === "working" ? 8000 : 4000, Math.min(20000, reading));
+}
 let captionTimer = null;
 sky.on("caption", (msg) => {
   const el = document.getElementById("sky-caption");
@@ -336,11 +351,12 @@ sky.on("caption", (msg) => {
   el.classList.toggle("speaking", msg.phase === "speaking");
   el.classList.toggle("working", msg.phase === "working");
   el.classList.add("visible");
-  const hold =
-    msg.phase === "done" ? 5000 : msg.phase === "working" ? 8000 : 12000;
-  captionTimer = setTimeout(() => {
-    el.classList.remove("visible", "speaking", "working");
-  }, hold);
+  captionTimer = setTimeout(
+    () => {
+      el.classList.remove("visible", "speaking", "working");
+    },
+    captionTime(text, msg.phase),
+  );
 });
 
 let aiCursorTimer = null;

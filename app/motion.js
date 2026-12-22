@@ -58,7 +58,73 @@ function catmullRomPoints(pts, samplesPerSeg = 6) {
   return res;
 }
 
+// Frames and pauses for each mouse speed. "travel" is a real pointer move and
+// "virtual" is Opensky's own cursor. Drags keep a few samples even at instant,
+// because many apps ignore a drag that jumps straight to its end.
+const paces = {
+  slow: {
+    travel: 16,
+    virtual: 16,
+    step: 11,
+    approach: 18,
+    approachStep: 10,
+    dragStep: 11,
+    afterDrag: 140,
+    repeat: 120,
+    settle: 250,
+  },
+  normal: {
+    travel: 8,
+    virtual: 14,
+    step: 8,
+    approach: 14,
+    approachStep: 8,
+    dragStep: 9,
+    afterDrag: 60,
+    repeat: 40,
+    settle: 90,
+  },
+  fast: {
+    travel: 1,
+    virtual: 10,
+    step: 6,
+    approach: 10,
+    approachStep: 6,
+    dragStep: 7,
+    afterDrag: 25,
+    repeat: 18,
+    settle: 0,
+  },
+  instant: {
+    travel: 1,
+    virtual: 1,
+    step: 0,
+    approach: 2,
+    approachStep: 2,
+    dragStep: 4,
+    afterDrag: 15,
+    repeat: 12,
+    settle: 0,
+  },
+};
+
+// Older versions saved one "slower mouse movement" checkbox.
+function mouseSpeed(config = {}) {
+  if (
+    typeof config.mouseSpeed === "string" &&
+    Object.hasOwn(paces, config.mouseSpeed)
+  )
+    return config.mouseSpeed;
+  return config.slow ? "slow" : "fast";
+}
+
+function pointerPace(config) {
+  return paces[mouseSpeed(config)];
+}
+
 module.exports = {
+  mouseSpeed,
+  pointerPace,
   clamp01,
   easeInOutCubic,
   easeOutCubic,

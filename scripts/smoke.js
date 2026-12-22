@@ -305,7 +305,9 @@ app
       Math.round(performance.now() - t),
       "ms",
     );
-    const overlay = BrowserWindow.getAllWindows().find((w) => w !== bar);
+    const overlay = BrowserWindow.getAllWindows().find((w) =>
+      w.webContents.getURL().endsWith("overlay.html"),
+    );
     // The bar and overlay receive separate IPC messages. The bar can display
     // Done before the overlay renderer has inserted the label.
     const waitForLabel = (text) =>

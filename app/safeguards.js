@@ -13,6 +13,7 @@ const NON_MUTATING_ACTIONS = new Set([
   "draw",
   "widget",
   "clear",
+  "theme",
   "say",
   "wait",
   "ui_tree",

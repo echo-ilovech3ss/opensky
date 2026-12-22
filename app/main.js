@@ -59,7 +59,21 @@ const {
   findWinApp,
 } = require("./win-ui");
 const { isFullAccess, runTerminal } = require("./shell-tool");
-const { interpolateDrag, catmullRomPoints } = require("./motion");
+const {
+  interpolateDrag,
+  catmullRomPoints,
+  mouseSpeed,
+  pointerPace,
+} = require("./motion");
+const {
+  ShortcutManager,
+  EscapeWatcher,
+  KeepFocus,
+  focusMode,
+  taskbarTasks,
+  settingsFlag,
+} = require("./session-controls");
+const { applyTheme } = require("./overlay-theme");
 const LocalVision = require("./local-vision");
 const MiniCPM = require("./minicpm");
 const { Vercel, CustomGateway, gatewayModels } = require("./vercel");
@@ -257,14 +271,22 @@ function syncHistory() {
     .join("\n\n");
 }
 let config = {},
-  configPath,
-  shortcut;
+  configPath;
 const ui = (name, data) =>
   bar && !bar.isDestroyed() && bar.webContents.send("ui", name, data);
 const setSessionState = (state) => ui("sessionState", state);
 const syntheticInput = createSyntheticInputTracker();
 const confirms = new ConfirmManager({
-  sendUi: (name, data) => ui(name, data),
+  sendUi: (name, data) => {
+    // The bar is usually parked while Opensky works. Show the card without
+    // taking focus, so a key meant for another app can't answer it.
+    if (name === "confirm") {
+      visibility.parked = false;
+      if (!bar.isVisible()) bar.showInactive();
+      bar.moveTop();
+    }
+    ui(name, data);
+  },
   isUiAvailable: () =>
     !!bar && !bar.isDestroyed() && !bar.webContents.isCrashed?.(),
   onState: (state) => {
@@ -362,8 +384,11 @@ const actionGate = createActionGate({
       : process.platform === "win32"
         ? readWinUiTree(bounds)
         : Promise.resolve(null),
-  hitTest: (bounds, point) =>
-    mac ? hitTestUi(bounds, point) : hitTestWinUi(bounds, point),
+  hitTest: async (bounds, point) => {
+    // Move our own bar off the target, or we would inspect and click it.
+    if (visibility.dodge(point, primary().workArea)) await delay(35);
+    return mac ? hitTestUi(bounds, point) : hitTestWinUi(bounds, point);
+  },
   getActiveApp: activeAppHint,
   getActiveTitle: activeTitleHint,
   getCursor: async () => cursor(),
@@ -384,6 +409,42 @@ const actionGate = createActionGate({
 });
 ipcMain.on("confirm", (_, id, choice) => confirms.handleResponse(id, choice));
 const status = (text) => ui("status", text);
+const keepFocus = new KeepFocus({ mode: () => focusMode(config.keepFocus) });
+// Pressing the shortcut again exits an active session from any app.
+const openShortcut = new ShortcutManager(globalShortcut, () => {
+  if (busy || voice || takeover.paused || bar.isFocused()) {
+    stop();
+    bar.hide();
+  } else show();
+});
+const shortcutText = () =>
+  openShortcut.label() ||
+  tr(process.platform === "win32" ? "Taskbar or tray" : "Tray only");
+function writeConfig(next) {
+  fs.writeFileSync(configPath, JSON.stringify(next), { mode: 0o600 });
+  config = next;
+}
+ipcMain.handle("openShortcut", (_, value) => {
+  writeConfig({ ...config, openShortcut: openShortcut.change(value) });
+  return shortcutText();
+});
+ipcMain.handle("recordShortcut", (_, recording) => {
+  if (recording === true) openShortcut.pause();
+  else openShortcut.resume();
+});
+ipcMain.handle("resetMemory", () => {
+  // A live session already has the old memories in its context.
+  stop();
+  getMemory().clear();
+  actionHistory.length = 0;
+});
+ipcMain.on("draft", (_, hasDraft) => keepFocus.typed(hasDraft === true));
+let theme = null;
+function setTheme(next) {
+  theme = next;
+  if (!overlay || overlay.isDestroyed()) return;
+  overlay.webContents.send("theme", theme || {});
+}
 const primary = () => screen.getPrimaryDisplay();
 const apiKey = () => readKey(provider(), config, safeStorage);
 const permissionState = () =>
@@ -470,10 +531,12 @@ function settings() {
     virtualCursor: useVirtualCursor(),
     thinkingLevel: config.thinkingLevel || "",
     proactiveVideo: !!config.proactiveVideo,
-    slow: !!config.slow,
+    mouseSpeed: mouseSpeed(config),
+    modelSpeed: config.modelSpeed === "fastest" ? "fastest" : "default",
+    keepFocus: focusMode(config.keepFocus),
     pointerMode: pointerMode(config.pointerMode),
     speed: config.speed || "",
-    shortcut,
+    shortcut: shortcutText(),
     autoListen: !!config.autoListen,
     localVoice: !!config.localVoice,
     onboarded: !!config.onboarded,
@@ -566,23 +629,32 @@ async function release() {
   }
   if (previous) driver.focus?.(previous);
 }
+function escapeTwice() {
+  stop();
+  bar.hide();
+}
+const escapeWatcher = driver.escapePressed
+  ? new EscapeWatcher({
+      pressed: driver.escapePressed,
+      ignored: () => bar.isFocused() || syntheticInput.isSuppressed(),
+      onDouble: escapeTwice,
+    })
+  : null;
 function watchEscape() {
+  if (escapeWatcher) return escapeWatcher.start();
+  // Without a way to observe keys, these platforms have to register Escape,
+  // so the first press doesn't reach the active app.
   if (!globalShortcut.isRegistered("Escape"))
     globalShortcut.register("Escape", () => {
       const now = Date.now();
-      if (now - escapeTime < 1000) {
-        stop();
-        bar.hide();
-      } else {
-        stop();
-        watchEscape();
-        setTimeout(() => {
-          if (!busy && !voice) globalShortcut.unregister("Escape");
-        }, 1050);
-        status("Paused · Esc again to close");
-      }
+      if (now - escapeTime < 1000) escapeTwice();
+      else status(tr("Press Esc again to stop"));
       escapeTime = now;
     });
+}
+function unwatchEscape() {
+  escapeWatcher?.stop();
+  globalShortcut.unregister("Escape");
 }
 function cancel(clearAll = false) {
   disarm();
@@ -635,7 +707,8 @@ function stop(message = "") {
   ui("compact", false);
   visibility?.restore();
   tray?.setToolTip("Opensky");
-  globalShortcut.unregister("Escape");
+  unwatchEscape();
+  setTheme(null);
   setSessionState("idle");
   ui("reset");
   status(message);
@@ -654,8 +727,9 @@ function finish(message) {
   if (message && !/^(Done|Listening…|Paused|Working)/.test(message))
     showCaption(message, "done");
   ui("busy", false);
+  setSessionState(takeover.paused ? "paused" : voice ? "listening" : "idle");
   if (!voice) {
-    globalShortcut.unregister("Escape");
+    unwatchEscape();
     ui("release");
     clearTimeout(idleTimer);
     idleTimer = setTimeout(() => {
@@ -860,7 +934,15 @@ async function openProgram(name, targetApp = null) {
 }
 async function act(steps, localOnly = false) {
   try {
-    return await runAct(steps, localOnly);
+    const result = await runAct(steps, localOnly);
+    if (
+      !localOnly &&
+      keepFocus.shouldReturn() &&
+      live?.working?.() &&
+      bar.isVisible()
+    )
+      bar.focus();
+    return result;
   } catch (err) {
     if (err?.code === "TAKEOVER" && !localOnly && live?.setPaused) {
       handleTakeover(await cursor().catch(() => null));
@@ -875,6 +957,8 @@ async function runAct(steps, localOnly = false) {
   const token = epoch;
   const bounds = driver.hypr ? await driver.monitor() : primary().bounds;
   const mode = pointerMode(config.pointerMode);
+  const speed = mouseSpeed(config);
+  const pace = pointerPace(config);
   let last = await cursor(),
     virtualPt = last,
     result = "";
@@ -895,6 +979,7 @@ async function runAct(steps, localOnly = false) {
       (bar.isFocused() || Date.now() - steeredAt < 220)
     ) {
       steered = true;
+      if (bar.isFocused() && keepFocus.shouldYield()) await release();
       await delay(40);
     }
     const current = await cursor();
@@ -921,6 +1006,7 @@ async function runAct(steps, localOnly = false) {
       ![
         ...overlayActions,
         "clear",
+        "theme",
         "open",
         "record",
         "terminal",
@@ -938,6 +1024,7 @@ async function runAct(steps, localOnly = false) {
       if (
         !overlayActions.includes(a) &&
         a !== "clear" &&
+        a !== "theme" &&
         a !== "wait" &&
         a !== "ui_tree" &&
         a !== "zoom_inspect"
@@ -970,6 +1057,12 @@ async function runAct(steps, localOnly = false) {
       }
       if (a === "clear") {
         clearOverlay(s.id);
+        return true;
+      }
+      if (a === "theme") {
+        const next = applyTheme(theme, s);
+        setTheme(next.theme);
+        notes.push(next.note);
         return true;
       }
       if (a === "zoom_inspect") {
@@ -1076,7 +1169,7 @@ async function runAct(steps, localOnly = false) {
         const mapPoint = (pt) =>
           mac || driver.hypr ? pt : screen.dipToScreenPoint(pt);
         const p0 = pts[0];
-        const moveFrames = config.slow ? 18 : 10;
+        const moveFrames = pace.approach;
         const startPt = useWinBg ? virtualPt : last;
         for (const pt of interpolateDrag(startPt, p0, moveFrames)) {
           await check();
@@ -1088,7 +1181,7 @@ async function runAct(steps, localOnly = false) {
             last = pt;
             await driver.move(mapPoint(pt));
           }
-          await delay(config.slow ? 10 : 6);
+          await delay(pace.approachStep);
         }
         if (!useWinBg && visibility.park(last)) await delay(30);
         await check();
@@ -1126,7 +1219,7 @@ async function runAct(steps, localOnly = false) {
                 const segFrames =
                   a === "drag"
                     ? s.frames ||
-                      (config.slow
+                      (speed === "slow"
                         ? 38
                         : Math.max(16, Math.min(48, Math.ceil(dist / 10))))
                     : Math.max(2, Math.min(6, Math.ceil(dist / 14)));
@@ -1141,7 +1234,7 @@ async function runAct(steps, localOnly = false) {
                   if (useWinBg) virtualPt = pt;
                   else last = pt;
                   sendDrag(dragPt, mask);
-                  await delay(config.slow ? 11 : 7);
+                  await delay(pace.dragStep);
                 }
               }
             } finally {
@@ -1163,7 +1256,7 @@ async function runAct(steps, localOnly = false) {
             if (savedPhysical) last = await cursor();
           }
         }
-        if (!localOnly) await delay(config.slow ? 140 : 25);
+        if (!localOnly) await delay(pace.afterDrag);
         return true;
       }
       if (s.match && (a === "move" || pointerInput)) {
@@ -1195,7 +1288,7 @@ async function runAct(steps, localOnly = false) {
       if (s.x != null && (a === "move" || pointerInput)) {
         const p = toScreenPoint(bounds, s);
         const start = useWinBg ? virtualPt : last;
-        const frames = config.slow ? 16 : useVirtualCursor() ? 10 : 1;
+        const frames = vCursor ? pace.virtual : pace.travel;
         for (const pt of interpolateDrag(start, p, frames)) {
           await check();
           targetPt = pt;
@@ -1211,7 +1304,7 @@ async function runAct(steps, localOnly = false) {
               mac || driver.hypr ? pt : screen.dipToScreenPoint(pt),
             );
           }
-          if (frames > 1) await delay(config.slow ? 11 : 6);
+          if (frames > 1) await delay(pace.step);
         }
         if (frames === 1 && !a.includes("click")) await delay(25);
         if (a.includes("click")) await delay(16);
@@ -1345,7 +1438,7 @@ async function runAct(steps, localOnly = false) {
               }
               throw e;
             }
-            if (r + 1 < times) await delay(config.slow ? 120 : 18);
+            if (r + 1 < times) await delay(pace.repeat);
           }
         } finally {
           if (sendEscape && token === epoch && (busy || voice)) watchEscape();
@@ -1389,13 +1482,10 @@ async function runAct(steps, localOnly = false) {
             String(s.text || "").trim(),
           );
         await delay(
-          config.slow
-            ? 250
-            : navKey
-              ? 380
-              : a === "press" || a === "move"
-                ? 18
-                : 45,
+          Math.max(
+            pace.settle,
+            navKey ? 380 : a === "press" || a === "move" ? 18 : 45,
+          ),
         );
       }
       return true;
@@ -1450,7 +1540,7 @@ function connect() {
   }[mode];
   let settled;
   function prepare() {
-    if (compactVoice) return;
+    if (compactVoice || confirms.size || keepFocus.shouldReturn()) return;
     if (visibility.park()) {
       tray.setToolTip(voice ? listeningTip() : tr("Opensky · Working"));
       settled = delay(55);
@@ -1461,6 +1551,7 @@ function connect() {
     provider: mode,
     fullAccess: isFullAccess(config),
     thinkingLevel: config.thinkingLevel || "",
+    modelSpeed: config.modelSpeed === "fastest" ? "fastest" : "default",
     proactiveVideo: !!config.proactiveVideo,
     focusPlan:
       mode === "gemini" &&
@@ -1515,6 +1606,8 @@ function connect() {
       busy = true;
       ui("busy", true);
       watchEscape();
+      if (!confirms.size && !takeover.paused)
+        setSessionState(text === "Thinking…" ? "thinking" : "working");
       status(text);
       if (text && !/^(Thinking…|Listening…|Looking…)$/.test(text))
         showCaption(text, "speaking");
@@ -1603,7 +1696,7 @@ ipcMain.on("resize", (_, h) => {
 });
 ipcMain.on("compactHeight", (_, h) => {
   if (bar.isDestroyed() || !compactVoice) return;
-  const height = Math.max(124, Math.min(220, Math.ceil(h)));
+  const height = Math.max(124, Math.min(360, Math.ceil(h)));
   const bounds = bar.getBounds();
   const area = screen.getDisplayMatching(bounds).workArea;
   const y = Math.max(area.y, Math.min(bounds.y, area.y + area.height - height));
@@ -1701,6 +1794,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
   ui("busy", false);
   tray.setToolTip(listeningTip());
   watchEscape();
+  setSessionState("listening");
   status(tr("Listening…"));
   return { capture: !driver.hypr, rate, nativeMic: usingNativeMic };
 });
@@ -1802,6 +1896,35 @@ function windowFor(file, options) {
   win.loadFile(path.join(__dirname, file + ".html"));
   return win;
 }
+function showSettings() {
+  show();
+  ui("openSettings");
+}
+// The bar hides while Opensky works, and Windows drops the taskbar button of a
+// hidden window. A minimized, empty window keeps one button there instead.
+function taskbarButton() {
+  const button = new BrowserWindow({
+    title: "Opensky",
+    icon: path.join(__dirname, "../assets/icon.png"),
+    width: 1,
+    height: 1,
+    frame: false,
+    transparent: true,
+    resizable: false,
+    show: false,
+  });
+  button.minimize();
+  button.on("restore", () => {
+    button.minimize();
+    show();
+  });
+  button.on("closed", () => app.quit());
+  app.setUserTasks(
+    taskbarTasks(process.execPath, app.getAppPath(), app.isPackaged),
+  );
+}
+// Groups the taskbar button, pinned icon and jump list under one app.
+if (process.platform === "win32") app.setAppUserModelId("app.opensky.desktop");
 if (!app.requestSingleInstanceLock() || process.argv.includes("--stop"))
   app.quit();
 else
@@ -1846,17 +1969,10 @@ else
       setInterval(() => {
         if (!bar.isFocused()) previous = driver.active();
       }, 200).unref();
-    const toggle = () => {
-      if (bar.isFocused()) {
-        stop();
-        bar.hide();
-      } else show();
-    };
-    shortcut = globalShortcut.register("Control+Space", toggle)
-      ? "Ctrl + Space"
-      : globalShortcut.register("Alt+Space", toggle)
-        ? "Alt + Space"
-        : tr("Tray only");
+    openShortcut.start(config.openShortcut);
+    if (process.platform === "win32") taskbarButton();
+    if (process.argv.includes(settingsFlag))
+      bar.webContents.once("did-finish-load", () => ui("openSettings"));
     tray = new Tray(
       nativeImage
         .createFromPath(path.join(__dirname, "../assets/tray.png"))
@@ -1866,6 +1982,7 @@ else
     tray.setContextMenu(
       Menu.buildFromTemplate([
         { label: tr("Show Opensky"), click: show },
+        { label: tr("Settings"), click: showSettings },
         { label: tr("Stop"), click: () => stop() },
         { label: tr("Check for Updates…"), click: () => updates.check() },
         { type: "separator" },
@@ -1879,7 +1996,8 @@ else
       if (argv.includes("--stop")) {
         stop();
         bar.hide();
-      } else show();
+      } else if (argv.includes(settingsFlag)) showSettings();
+      else show();
     });
     screen.on("display-metrics-changed", () => {
       if (compactVoice) setCompactBar(true);
@@ -1902,6 +2020,7 @@ else
     });
   });
 app.on("will-quit", () => {
+  escapeWatcher?.stop();
   stopNativeMic();
   live?.close();
   auth?.close();

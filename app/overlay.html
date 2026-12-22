@@ -170,8 +170,11 @@
         bottom: 36px;
         transform: translateX(-50%) translateY(8px);
         max-width: min(74vw, 760px);
+        max-height: 40vh;
+        overflow: hidden;
+        box-sizing: border-box;
         padding: 11px 20px;
-        border-radius: 999px;
+        border-radius: 24px;
         background: rgba(23, 25, 24, 0.92);
         backdrop-filter: blur(22px);
         -webkit-backdrop-filter: blur(22px);
@@ -295,6 +298,15 @@
         white-space: nowrap;
         box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
       }
+      @media (prefers-reduced-motion: reduce) {
+        #sky-caption,
+        #sky-ai-cursor {
+          transition: opacity 120ms ease;
+        }
+        #sky-ai-cursor.clicking .ai-ripple {
+          animation: none;
+        }
+      }
     </style>
   </head>
   <body>
@@ -323,7 +335,7 @@
     </div>
     <div id="sky-caption" aria-hidden="true">
       <span class="cap-dot"></span>
-      <span class="cap-text"></span>
+      <span class="cap-text" dir="auto"></span>
     </div>
     <script src="label.js"></script>
     <script src="overlay.js"></script>
