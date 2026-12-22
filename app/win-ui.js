@@ -4,7 +4,7 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
+const { execFile, spawn } = require("node:child_process");
 const { windowRect } = require("./desktop");
 const { arrangeTree } = require("./targets");
 
@@ -209,19 +209,25 @@ async function runWinWindow(s, workArea, toPhysical = (rect) => rect) {
   const preset = s.preset || s.text || "";
   let mode = "bounds";
   let rect = { x: 0, y: 0, width: 800, height: 600 };
-  if (["hide", "minimize", "maximize", "focus"].includes(preset)) mode = preset;
+  if (["hide", "minimize", "maximize", "focus", "close"].includes(preset))
+    mode = preset;
   else {
     rect = windowRect(s, workArea);
     if (!rect) return "Unsupported window action";
     rect = toPhysical(rect);
   }
   try {
-    return (
-      (await helper.ask(
-        { op: "window", mode, ...area(rect), app: String(s.app || "") },
-        2500,
-      )) || "Arranged window"
-    );
+    let said = "";
+    // "Zen Browser" and "VS Code" are not what those windows call themselves.
+    for (const app of s.app ? appQueries(s.app) : [""]) {
+      said = await helper.ask(
+        { op: "window", mode, ...area(rect), app, strict: s.strict ? 1 : 0 },
+        4000,
+      );
+      if (!/^App not running/.test(said || ""))
+        return said || "Arranged window";
+    }
+    return `App not running: ${s.app}. Start it with open.`;
   } catch {
     return "Could not arrange window.";
   }
@@ -236,7 +242,6 @@ const winAppAliases = {
   cmd: "command prompt",
   explorer: "file explorer",
   files: "file explorer",
-  browser: "zen",
   zen: "zen",
   "zen browser": "zen",
   chrome: "google chrome",
@@ -271,6 +276,101 @@ function defaultWinShortcutDirs() {
       "Programs",
     ),
   ];
+}
+
+// Other names for the same app, the likeliest first.
+function appQueries(name) {
+  const raw = String(name || "")
+    .trim()
+    .toLowerCase();
+  if (!raw) return [];
+  const known = Object.hasOwn(winAppAliases, raw) ? winAppAliases[raw] : "";
+  const stripped = raw.replace(/\s+(?:app|browser|window)$/i, "").trim();
+  return [...new Set([known.endsWith(":") ? "" : known, raw, stripped])].filter(
+    Boolean,
+  );
+}
+
+// Everything in the Start menu, with Store apps, which have no shortcut file.
+let startApps = [];
+let startAppsAt = 0;
+let startAppsReading = null;
+function readStartApps() {
+  if (process.platform !== "win32") return Promise.resolve([]);
+  if (startApps.length && Date.now() - startAppsAt < 300000)
+    return Promise.resolve(startApps);
+  startAppsReading ||= new Promise((resolve) => {
+    execFile(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "[Console]::OutputEncoding=[Text.Encoding]::UTF8;Get-StartApps | Select-Object Name,AppID | ConvertTo-Json -Compress",
+      ],
+      { windowsHide: true, timeout: 10000, maxBuffer: 4 * 1024 * 1024 },
+      (error, out) => {
+        startAppsReading = null;
+        try {
+          startApps = [JSON.parse(out)]
+            .flat()
+            // Some entries are only links to a website.
+            .filter((a) => a?.Name && a.AppID && !/^https?:/i.test(a.AppID))
+            .map((a) => ({
+              stem: String(a.Name).toLowerCase(),
+              full: "shell:AppsFolder\\" + a.AppID,
+              name: String(a.Name),
+            }));
+          startAppsAt = Date.now();
+        } catch {}
+        resolve(startApps);
+      },
+    );
+  });
+  return startAppsReading;
+}
+
+const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+// Brings the app forward when it is open, and starts it when it is not.
+// start(path) launches a shortcut, program or address. Returns "" when Windows
+// has no such app, so the caller can try something else.
+async function openWinApp(
+  name,
+  {
+    start,
+    fallback = null,
+    dirs,
+    apps = readStartApps,
+    arrange = runWinWindow,
+    wait = pause,
+    tries = 16,
+  },
+) {
+  const front = (app) => arrange({ preset: "focus", app, strict: true }, null);
+  const missing = (said) => /^App not running|^Could not/.test(said || "");
+  const open = await front(name);
+  if (!missing(open))
+    return /^Switched/.test(open)
+      ? `${open}. It was already open. For another window, press primary+n`
+      : open;
+  const found =
+    findWinAppMatch(name, dirs, await apps().catch(() => [])) || null;
+  const target =
+    found && (found.score >= 68 || !fallback) ? found.full : fallback;
+  if (!target) return "";
+  await start(target);
+  const label =
+    target === found?.full
+      ? found.name || path.basename(target, path.extname(target))
+      : name;
+  for (let i = 0; i < tries; i++) {
+    await wait(250);
+    for (const app of new Set([name, label.toLowerCase()])) {
+      const said = await front(app);
+      if (/^Switched/.test(said)) return said.replace(/^Switched to/, "Opened");
+    }
+  }
+  return `Started ${label}. Its window is not there yet, so wait and look. Do not open it again.`;
 }
 
 let cachedShortcuts = null;
@@ -308,20 +408,11 @@ function collectWinShortcuts(dirs = defaultWinShortcutDirs()) {
   return items;
 }
 
-function findWinApp(name, dirs = defaultWinShortcutDirs()) {
-  const raw = String(name || "")
-    .trim()
-    .toLowerCase();
-  if (!raw) return null;
-  const queries = [raw];
-  if (Object.hasOwn(winAppAliases, raw)) queries.push(winAppAliases[raw]);
-  const stripped = raw.replace(/\s+(?:app|browser)$/i, "").trim();
-  if (stripped && !queries.includes(stripped)) queries.push(stripped);
-
-  const items = collectWinShortcuts(dirs);
+function findWinAppMatch(name, dirs = defaultWinShortcutDirs(), more = []) {
+  const queries = appQueries(name);
+  if (!queries.length) return null;
   let best = null;
-  let bestScore = -1;
-  for (const item of items) {
+  for (const item of [...collectWinShortcuts(dirs), ...more]) {
     if (/uninstall|help|readme|manual|update/i.test(item.stem)) continue;
     for (const q of queries) {
       let score = -1;
@@ -330,14 +421,12 @@ function findWinApp(name, dirs = defaultWinShortcutDirs()) {
       else if (item.stem.startsWith(q)) score = 68;
       else if (item.stem.includes(" " + q) || item.stem.endsWith(q)) score = 54;
       else if (item.stem.includes(q)) score = 32;
-      if (score > bestScore) {
-        bestScore = score;
-        best = item.full;
-      }
+      if (score > (best?.score ?? 0)) best = { ...item, score };
     }
   }
   return best;
 }
+const findWinApp = (name, dirs) => findWinAppMatch(name, dirs)?.full || null;
 
 module.exports = {
   UiaHelper,
@@ -350,6 +439,9 @@ module.exports = {
   readWinText,
   runWinWindow,
   findWinApp,
+  findWinAppMatch,
+  openWinApp,
+  readStartApps,
   collectWinShortcuts,
   winAppAliases,
   parseJsonObject,

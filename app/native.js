@@ -46,6 +46,26 @@ const keys = {
   f11: [103, 122],
   f12: [111, 123],
 };
+// Keys that Macs do not have or name differently.
+if (!mac)
+  Object.assign(keys, {
+    insert: [0, 45],
+    printscreen: [0, 44],
+    capslock: [0, 20],
+    menu: [0, 93],
+    volumemute: [0, 173],
+    volumedown: [0, 174],
+    volumeup: [0, 175],
+    nexttrack: [0, 176],
+    previoustrack: [0, 177],
+    playpause: [0, 179],
+  });
+// Without this flag Windows takes the arrows for the number pad, and a held
+// Shift stops selecting while Num Lock is on.
+const extendedKeys = new Set([
+  33, 34, 35, 36, 37, 38, 39, 40, 44, 45, 46, 91, 93, 173, 174, 175, 176, 177,
+  179,
+]);
 const modifierMasks = {
   primary: 1 << 20,
   meta: 1 << 20,
@@ -245,7 +265,10 @@ function windows() {
     const b = Buffer.alloc(40);
     b.writeUInt32LE(1);
     b.writeUInt16LE(code, unicode ? 10 : 8);
-    b.writeUInt32LE((unicode ? 4 : 0) | (down ? 0 : 2), 12);
+    b.writeUInt32LE(
+      (unicode ? 4 : extendedKeys.has(code) ? 1 : 0) | (down ? 0 : 2),
+      12,
+    );
     if (!send(1, b, 40)) throw Error("Windows blocked input to this window.");
   }
   return {
@@ -361,8 +384,10 @@ function windows() {
 const keyAliases = {
   cmd: "primary",
   command: "primary",
-  super: "primary",
-  win: "primary",
+  super: mac ? "primary" : "meta",
+  win: mac ? "primary" : "meta",
+  windows: "meta",
+  start: "meta",
   control: "ctrl",
   option: "alt",
   opt: "alt",
@@ -386,6 +411,19 @@ const keyAliases = {
   comma: ",",
   period: ".",
   dot: ".",
+  ins: "insert",
+  prtsc: "printscreen",
+  "print screen": "printscreen",
+  contextmenu: "menu",
+  mute: "volumemute",
+  volume_up: "volumeup",
+  "volume up": "volumeup",
+  volume_down: "volumedown",
+  "volume down": "volumedown",
+  mediaplaypause: "playpause",
+  "play/pause": "playpause",
+  medianexttrack: "nexttrack",
+  mediaprevioustrack: "previoustrack",
 };
 const driver = mac ? quartz() : windows();
 driver.press = (value) => {

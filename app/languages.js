@@ -44,11 +44,14 @@ function whisperLanguage(value) {
   const token = aliases[base] || base;
   return whisperCodes.has(token) ? token : null;
 }
-function languageInstructions(value) {
+function languageInstructions(value, system = "") {
   const id = languageCode(value);
   const rule =
     id === "auto"
-      ? "Reply in the language of the latest spoken or typed request, regardless of the screen language. If the user mixes languages, as in Hinglish, answer in the same mix and script. A stray foreign word, name or app title does not change the language. If you can't tell, keep the language you were using."
+      ? "Reply in the language of the latest spoken or typed request, regardless of the screen language. If the user mixes languages, as in Hinglish, answer in the same mix and script. A stray foreign word, name or app title does not change the language. If you can't tell, keep the language you were using. Judge by the words, never by the accent: English spoken with an Indian, Russian or any other accent is English. Never answer in a language the user has not used with you." +
+        (system && name(system)
+          ? ` Until you are sure, use ${name(system)}, the language of this computer.`
+          : "")
       : "Expect spoken and typed requests in " +
         name(id) +
         " and reply in " +

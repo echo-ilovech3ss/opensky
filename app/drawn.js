@@ -278,7 +278,7 @@
   function alike(a, b) {
     let sum = 0;
     for (let i = 0; i < a.length; i++) sum += Math.abs(a[i] - b[i]);
-    return sum / a.length < 14;
+    return sum / a.length < 24;
   }
 
   // What the search should leave out: things the app already names.

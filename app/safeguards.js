@@ -253,8 +253,8 @@ function targetFingerprint(step = {}, ctx = {}) {
 function normalizeChord(text, platform = process.platform) {
   const aliases = {
     command: "cmd",
-    super: "cmd",
-    meta: "cmd",
+    super: platform === "darwin" ? "cmd" : "win",
+    meta: platform === "darwin" ? "cmd" : "win",
     control: "ctrl",
     option: "alt",
     opt: "alt",

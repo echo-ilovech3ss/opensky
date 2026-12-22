@@ -26,6 +26,9 @@ public static class SkyUia {
   [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
   [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint flags);
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint message, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] static extern uint SendInput(uint count, byte[] inputs, int size);
   [DllImport("user32.dll")] static extern void SwitchToThisWindow(IntPtr h, bool alt);
   [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
   [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
@@ -57,7 +60,7 @@ public static class SkyUia {
 
   class Win {
     public IntPtr H; public uint Pid; public string Title, Cls; public RECT R;
-    public bool Min, Tool, ClickThrough;
+    public bool Min, Tool, ClickThrough, System;
   }
 
   static string Clean(string s, int max) {
@@ -82,45 +85,65 @@ public static class SkyUia {
     return name;
   }
 
+  static Win Describe(IntPtr h, uint self) {
+    if (!IsWindowVisible(h)) return null;
+    int cloaked = 0;
+    DwmGetWindowAttribute(h, 14, out cloaked, 4);
+    if (cloaked != 0) return null;
+    Win w = new Win { H = h };
+    GetWindowThreadProcessId(h, out w.Pid);
+    if (self != 0 && w.Pid == self) return null;
+    GetWindowRect(h, out w.R);
+    w.Min = IsIconic(h);
+    if (!w.Min && (w.R.R - w.R.L < 2 || w.R.B - w.R.T < 2)) return null;
+    StringBuilder text = new StringBuilder(260);
+    GetWindowText(h, text, 260);
+    w.Title = Clean(text.ToString(), 160);
+    text.Clear();
+    GetClassName(h, text, 260);
+    w.Cls = text.ToString();
+    int style = GetWindowLong(h, -20);
+    w.Tool = (style & 0x80) != 0;
+    w.ClickThrough = (style & 0x20) != 0;
+    return w;
+  }
   // Front to back.
   static List<Win> Windows(uint self) {
     List<Win> list = new List<Win>();
     EnumWindows(delegate(IntPtr h, IntPtr data) {
-      if (!IsWindowVisible(h)) return true;
-      int cloaked = 0;
-      DwmGetWindowAttribute(h, 14, out cloaked, 4);
-      if (cloaked != 0) return true;
-      Win w = new Win { H = h };
-      GetWindowThreadProcessId(h, out w.Pid);
-      if (self != 0 && w.Pid == self) return true;
-      GetWindowRect(h, out w.R);
-      w.Min = IsIconic(h);
-      if (!w.Min && (w.R.R - w.R.L < 2 || w.R.B - w.R.T < 2)) return true;
-      StringBuilder text = new StringBuilder(260);
-      GetWindowText(h, text, 260);
-      w.Title = Clean(text.ToString(), 160);
-      text.Clear();
-      GetClassName(h, text, 260);
-      w.Cls = text.ToString();
-      int style = GetWindowLong(h, -20);
-      w.Tool = (style & 0x80) != 0;
-      w.ClickThrough = (style & 0x20) != 0;
-      list.Add(w);
+      Win w = Describe(h, self);
+      if (w != null) list.Add(w);
       return true;
     }, IntPtr.Zero);
+    // The Start menu and search sit in a layer that Windows does not list.
+    IntPtr front = GetForegroundWindow();
+    if (front != IntPtr.Zero && !list.Exists(delegate(Win w) { return w.H == front; })) {
+      Win w = Describe(front, self);
+      if (w != null) { w.System = true; list.Insert(0, w); }
+    }
     return list;
   }
   static bool IsShell(Win w) {
     return w.Cls == "Progman" || w.Cls == "WorkerW" || w.Cls == "Shell_TrayWnd" || w.Cls == "Shell_SecondaryTrayWnd";
   }
-  static Win Find(List<Win> all, string want) {
+  static bool IsTray(Win w) { return w.Cls == "Shell_TrayWnd" || w.Cls == "Shell_SecondaryTrayWnd"; }
+  static readonly HashSet<string> Browsers = new HashSet<string> { "zen", "chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc", "librewolf" };
+  // strict: only a window of that app itself, not a page that mentions it.
+  static Win Find(List<Win> all, string want, bool strict) {
     want = want.Trim().ToLowerInvariant();
     if (want.EndsWith(".exe")) want = want.Substring(0, want.Length - 4);
+    if (want == "") return null;
+    string tight = want.Replace(" ", "");
     Win best = null; int bestScore = 0;
     foreach (Win w in all) {
-      if (w.Title == "" || w.Tool || IsShell(w)) continue;
+      if (w.Title == "" || w.Tool || w.System || IsShell(w)) continue;
       string name = ProcName(w.Pid).ToLowerInvariant(), title = w.Title.ToLowerInvariant();
-      int score = title == want ? 6 : name == want ? 5 : title.StartsWith(want) || title.EndsWith(want) ? 4 : title.Contains(want) ? 3 : name.Contains(want) ? 2 : 0;
+      bool page = Browsers.Contains(name);
+      int score = title == want ? 8 : name == want || name.Replace(" ", "") == tight ? 7
+        : title.EndsWith(" - " + want) || title.EndsWith(" \u2014 " + want) || title.EndsWith(" \u2013 " + want) ? 6
+        : name.StartsWith(want + " ") || (want.Contains(" ") && name.Contains(want)) ? 5
+        : title.StartsWith(want) && !page ? 4
+        : strict ? 0 : name.Contains(want) ? 3 : title.StartsWith(want) || title.EndsWith(want) ? 2 : title.Contains(want) ? 1 : 0;
       // Ties go to the window nearest the front.
       if (score > bestScore) { best = w; bestScore = score; }
     }
@@ -344,10 +367,10 @@ public static class SkyUia {
     string target = S(q, "app");
     IntPtr hwnd = I(q, "hwnd") != 0 ? new IntPtr(I(q, "hwnd")) : IntPtr.Zero;
     Win win = null;
-    if (target != "") win = Find(all, target);
+    if (target != "") win = Find(all, target, false);
     if (win == null) {
       IntPtr front = hwnd != IntPtr.Zero ? hwnd : GetForegroundWindow();
-      foreach (Win w in all) if (w.H == front) win = w;
+      foreach (Win w in all) if (w.H == front && !IsTray(w)) win = w;
       // Our own bar can hold focus. The user means the window behind it.
       if (win == null) foreach (Win w in all) if (win == null && !w.Min && !w.Tool && !w.ClickThrough && w.Title != "" && !IsShell(w)) win = w;
     }
@@ -363,6 +386,13 @@ public static class SkyUia {
     }
     int popups = read.Count;
     read.Add(win);
+    // The taskbar works in every app, so its buttons are always listed.
+    // Set to hide itself, it waits below the edge of the screen.
+    bool barHidden = false;
+    foreach (Win w in all) if (IsTray(w) && w.H != win.H) {
+      if (Math.Min(w.R.B, by + bh) - Math.Max(w.R.T, by) < 12 || Math.Min(w.R.R, bx + bw) - Math.Max(w.R.L, bx) < 12) barHidden = true;
+      else read.Add(w);
+    }
 
     List<Condition> kinds = new List<Condition>();
     foreach (int id in Interactive) kinds.Add(new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.LookupById(id)));
@@ -382,7 +412,9 @@ public static class SkyUia {
         if (time.ElapsedMilliseconds > budget) { partial = true; break; }
         Win w = read[k];
         // Everything in front of this window can cover its elements.
-        List<Win> front = above.GetRange(0, w.H == win.H ? above.Count : above.IndexOf(w));
+        bool tray = IsTray(w);
+        List<Win> front = tray ? all.GetRange(0, all.IndexOf(w)).FindAll(delegate(Win x) { return !x.Min && !x.ClickThrough; })
+          : above.GetRange(0, w.H == win.H ? above.Count : above.IndexOf(w));
         AutomationElementCollection found;
         try { found = AutomationElement.FromHandle(w.H).FindAll(TreeScope.Descendants, wanted); }
         catch { continue; }
@@ -408,6 +440,7 @@ public static class SkyUia {
           double cx = (l + rr) / 2, cy = (t + b) / 2;
           // The middle of a squeezed tab can be its close button.
           if (tab) cx = l + (rr - l) * 0.3;
+          if (tray && (type == ControlType.Text.Id || name == "")) continue;
           if (type == ControlType.Text.Id) {
             if (name != "" && texts.Count < MaxTexts)
               texts.Add(new object[] { name, Math.Round((cx - bx) * 1000 / bw, 1), Math.Round((cy - by) * 1000 / bh, 1) });
@@ -433,7 +466,7 @@ public static class SkyUia {
             }
           }
           Dictionary<string, object> o = new Dictionary<string, object> {
-            { "r", Role(c.ControlType) }, { "t", name },
+            { "r", tray ? "taskbar" : Role(c.ControlType) }, { "t", name },
             { "x", Math.Round((cx - bx) * 1000 / bw, 1) }, { "y", Math.Round((cy - by) * 1000 / bh, 1) },
             { "w", Math.Max(1, Math.Round((rr - l) * 1000 / bw)) }, { "h", Math.Max(1, Math.Round((b - t) * 1000 / bh)) },
             { "rid", rid }
@@ -464,12 +497,12 @@ public static class SkyUia {
 
     List<object> open = new List<object>();
     foreach (Win w in all) {
-      if (w.Title == "" || w.Tool || IsShell(w) || w.ClickThrough || open.Count >= 24) continue;
+      if (w.Title == "" || w.Tool || w.System || IsShell(w) || w.ClickThrough || open.Count >= 24) continue;
       open.Add(new Dictionary<string, object> { { "app", ProcName(w.Pid) }, { "title", Clean(w.Title, 80) }, { "minimized", w.Min }, { "front", w.H == win.H } });
     }
     return new Dictionary<string, object> {
       { "app", ProcName(win.Pid) }, { "window", win.Title }, { "hwnd", win.H.ToInt64() }, { "url", url }, { "tabs", tabs },
-      { "focused", focused }, { "elements", elements }, { "texts", texts }, { "openWindows", open },
+      { "focused", focused }, { "elements", elements }, { "texts", texts }, { "openWindows", open }, { "taskbarHidden", barHidden },
       { "rect", new Dictionary<string, object> { { "x", win.R.L }, { "y", win.R.T }, { "w", win.R.R - win.R.L }, { "h", win.R.B - win.R.T } } }, { "partial", partial }, { "seen", seen }, { "ms", time.ElapsedMilliseconds }
     };
   }
@@ -508,37 +541,63 @@ public static class SkyUia {
     }
   }
 
+  static bool InFront(Win w) {
+    IntPtr front = GetForegroundWindow();
+    if (front == w.H) return true;
+    // A dialog of the same window counts.
+    return front != IntPtr.Zero && GetAncestor(front, 3) == w.H;
+  }
+  // Windows only lets the program with the latest input change what is in
+  // front. An empty input event makes that us, without moving anything.
+  static bool Raise(Win w) {
+    if (IsIconic(w.H)) ShowWindow(w.H, 9);
+    int size = IntPtr.Size == 8 ? 40 : 28;
+    for (int i = 0; i < 12; i++) {
+      if (InFront(w)) return true;
+      if (i % 4 == 0) {
+        SendInput(1, new byte[size], size);
+        if (!SetForegroundWindow(w.H)) SwitchToThisWindow(w.H, true);
+      }
+      System.Threading.Thread.Sleep(40);
+    }
+    return InFront(w);
+  }
+  static object Close(List<Win> all, Win w, string label) {
+    PostMessage(w.H, 0x0010, IntPtr.Zero, IntPtr.Zero);
+    for (int i = 0; i < 30 && IsWindow(w.H) && IsWindowVisible(w.H); i++) System.Threading.Thread.Sleep(50);
+    if (IsWindow(w.H) && IsWindowVisible(w.H)) return label + " did not close. It may be asking something, such as whether to save. Look at the screen.";
+    int left = 0;
+    foreach (Win x in all) if (x.H != w.H && x.Pid == w.Pid && x.Title != "" && !x.Tool && !IsShell(x)) left++;
+    return "Closed " + label + ": \"" + w.Title + "\"" + (left > 0 ? ". " + left + " more of its windows are open" : "");
+  }
+
   static object Arrange(Dictionary<string, object> q) {
     List<Win> all = Windows((uint)I(q, "self"));
     string app = S(q, "app"), mode = S(q, "mode");
     Win w = null;
     if (app != "") {
-      w = Find(all, app);
+      // Closing the wrong window loses work, so only the app itself counts.
+      w = Find(all, app, I(q, "strict") != 0 || mode == "close");
       if (w == null) return "App not running: " + app;
     } else {
       IntPtr front = GetForegroundWindow();
-      foreach (Win x in all) if (x.H == front) w = x;
+      foreach (Win x in all) if (x.H == front && !x.System && !IsShell(x)) w = x;
       if (w == null) foreach (Win x in all) if (w == null && !x.Min && !x.Tool && !x.ClickThrough && x.Title != "" && !IsShell(x)) w = x;
       if (w == null) return "No active window";
     }
     string label = ProcName(w.Pid);
+    if (mode == "close") return Close(all, w, label);
     if (mode == "hide" || mode == "minimize") {
       // A hidden window loses its taskbar button, so "hide" minimizes too.
       ShowWindow(w.H, 6);
       return "Minimized " + label;
     }
     if (mode == "maximize") ShowWindow(w.H, 3);
-    else if (mode == "focus") { if (w.Min) ShowWindow(w.H, 9); }
-    else {
+    else if (mode != "focus") {
       ShowWindow(w.H, 9);
       SetWindowPos(w.H, IntPtr.Zero, I(q, "x"), I(q, "y"), I(q, "w"), I(q, "h"), 0x0040);
     }
-    if (GetForegroundWindow() != w.H) {
-      SetForegroundWindow(w.H);
-      if (GetForegroundWindow() != w.H) SwitchToThisWindow(w.H, true);
-      System.Threading.Thread.Sleep(60);
-    }
-    if (GetForegroundWindow() != w.H) return "Windows kept another app in front of " + label + ". Click its window or taskbar button.";
+    if (!Raise(w)) return "Windows kept another app in front of " + label + ". Click its button in the taskbar list with target.";
     return (mode == "maximize" ? "Maximized " : mode == "focus" ? "Switched to " : "Arranged ") + label + ": \"" + w.Title + "\"";
   }
 

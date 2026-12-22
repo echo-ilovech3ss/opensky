@@ -355,7 +355,10 @@ sky.on("caption", (msg) => {
     el.classList.remove("done");
     captionStop = typeText(node, text, {
       from,
-      done: () => el.classList.add("done"),
+      done: () => {
+        el.classList.add("done");
+        el.scrollTop = el.scrollHeight;
+      },
     });
   }
   el.classList.add("visible");

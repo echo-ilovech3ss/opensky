@@ -534,9 +534,8 @@ body.compact main:hover #voiceCaption {
   padding-top: 5px;
 }
 body.compact #voiceCaption {
-  display: -webkit-box !important;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 4;
+  display: block !important;
+  max-height: calc(4 * 1.36em);
   min-width: 0;
   font-size: 14px;
   line-height: 1.36;
@@ -546,6 +545,9 @@ body.compact #voiceCaption {
   white-space: normal;
   overflow-wrap: anywhere;
   overflow: hidden;
+}
+body.compact #voiceCaption.clipped {
+  mask-image: linear-gradient(transparent, #000 1.2em);
 }
 #voiceCaption.shimmer {
   color: transparent !important;

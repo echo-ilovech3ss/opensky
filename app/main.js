@@ -40,7 +40,13 @@ const {
   languageInstructions,
   whisperLanguage,
 } = require("./languages");
-const { LocalCommands, folders, programs, validate } = require("./commands");
+const {
+  LocalCommands,
+  folders,
+  isSwitch,
+  programs,
+  validate,
+} = require("./commands");
 const {
   overlayActions,
   isPersistentMark,
@@ -58,6 +64,7 @@ const {
   buildFrameMarks,
   startNativeMic,
   summarizeStep,
+  describeStep,
   formatUiContext,
 } = require("./desktop");
 const Live = require("./realtime");
@@ -74,6 +81,8 @@ const {
   warmWinUi,
   closeWinUi,
   findWinApp,
+  openWinApp,
+  readStartApps,
 } = require("./win-ui");
 const { isFullAccess, runTerminal } = require("./shell-tool");
 const {
@@ -948,43 +957,73 @@ async function openProgram(name, targetApp = null) {
       const appName = alias ? alias[0] : targetApp;
       return openMacApp(appName, url);
     }
+    if (process.platform === "win32" && targetApp) {
+      const said = await openWindowsUrl(url, targetApp);
+      if (said) return said;
+    }
     await shell.openExternal(url);
     return "Opened " + url;
   }
   if (linux) return driver.launch(name);
   const alias = programs[name] || programs[name.toLowerCase()];
-  if (alias) {
-    const target = alias[mac ? 0 : 1];
-    if (mac) {
-      await promisify(execFile)("/usr/bin/open", ["-a", target]);
-      return "";
-    }
-    if (target.endsWith(".exe")) {
-      await new Promise((resolve, reject) => {
-        const child = require("node:child_process").spawn(target, [], {
-          detached: true,
-          stdio: "ignore",
-        });
-        child.once("error", reject);
-        child.once("spawn", () => {
-          child.unref();
-          resolve();
-        });
-      });
-      return "";
-    }
-    await shell.openExternal(target);
+  if (mac) {
+    if (!alias) return openMacApp(name);
+    await promisify(execFile)("/usr/bin/open", ["-a", alias[0]]);
     return "";
   }
-  if (mac) return openMacApp(name);
   if (process.platform === "win32") {
-    const found = findWinApp(name);
-    if (found) {
-      const err = await shell.openPath(found);
-      if (!err) return "Opened " + path.basename(found, path.extname(found));
-    }
+    let fallback = alias?.[1] || null;
+    // An address no app handles only makes Windows show an error.
+    if (
+      fallback &&
+      /^[a-z.]+:$/.test(fallback) &&
+      !app.getApplicationNameForProtocol(fallback + "//")
+    )
+      fallback = null;
+    // "the browser" is whichever one this computer opens links with.
+    if (/^browser$/i.test(name))
+      name = app.getApplicationNameForProtocol("https://") || name;
+    const said = await openWinApp(name, { start: startWindows, fallback });
+    if (said) return said;
   }
-  return "Could not open " + name + ".";
+  return (
+    "Could not find an app called " +
+    name +
+    " on this computer. Check the name, or look for it in the Start menu."
+  );
+}
+// Starts a shortcut, program, Store app or address, separate from Opensky.
+async function startWindows(target, args = []) {
+  if (/^[a-z.]+:$/i.test(target)) return shell.openExternal(target);
+  if (/\.lnk$/i.test(target) && !args.length) {
+    const error = await shell.openPath(target);
+    if (error) throw Error(error);
+    return;
+  }
+  if (target.startsWith("shell:")) [target, args] = ["explorer.exe", [target]];
+  await new Promise((resolve, reject) => {
+    const child = require("node:child_process").spawn(target, args, {
+      detached: true,
+      stdio: "ignore",
+    });
+    child.once("error", reject);
+    child.once("spawn", () => {
+      child.unref();
+      resolve();
+    });
+  });
+}
+// A web address in the browser the user named, not only the default one.
+async function openWindowsUrl(url, name) {
+  try {
+    const shortcut = findWinApp(name);
+    const exe = shortcut && shell.readShortcutLink(shortcut).target;
+    if (!/\.exe$/i.test(exe || "")) return "";
+    await startWindows(exe, [url]);
+    return "Opened " + url + " in " + path.basename(shortcut, ".lnk");
+  } catch {
+    return "";
+  }
 }
 async function act(steps, localOnly = false) {
   try {
@@ -1007,6 +1046,7 @@ async function act(steps, localOnly = false) {
 }
 // Where Opensky's own pointer was left, so the next request starts there.
 let aiPlace = null;
+let lastSwitch = null;
 async function runAct(steps, localOnly = false) {
   disarm();
   if (!localOnly) shortcuts.reset();
@@ -1095,7 +1135,7 @@ async function runAct(steps, localOnly = false) {
         a !== "ui_tree" &&
         a !== "zoom_inspect"
       )
-        showCaption(summarizeStep(s), "working");
+        showCaption(describeStep(s), "working");
       if (a === "terminal") {
         const out = await runTerminal(s.text, {
           cwd: s.cwd || undefined,
@@ -1513,7 +1553,16 @@ async function runAct(steps, localOnly = false) {
           return false;
         }
         typeBlocked = false;
-        const times = s.repeat || 1;
+        let times = s.repeat || 1;
+        // The same in separate calls: each one goes a window further back.
+        if (!localOnly && isSwitch(s)) {
+          const again =
+            lastSwitch &&
+            lastSwitch.token === token &&
+            Date.now() - lastSwitch.at < 4000;
+          if (again && times === 1) times = Math.min(12, lastSwitch.times + 1);
+          lastSwitch = { at: Date.now(), times, token };
+        } else lastSwitch = null;
         // Otherwise our global stop shortcut intercepts Escape before it
         // reaches the active app (e.g. leaving a text box in Excalidraw).
         const sendEscape =
@@ -1521,13 +1570,29 @@ async function runAct(steps, localOnly = false) {
           globalShortcut.isRegistered("Escape");
         if (sendEscape) globalShortcut.unregister("Escape");
         try {
-          for (let r = 0; r < times; r++) {
+          // Letting go of Alt between presses only swaps the same two windows.
+          const switching = /^(alt|ctrl)\s*\+\s*(?:shift\s*\+\s*)?tab$/i.exec(
+            s.text.trim(),
+          );
+          if (switching && times > 1) {
+            const back = /shift/i.test(s.text) ? ["shift"] : [];
+            await syntheticInput.withKey(() =>
+              driver.holdModifiers([switching[1], ...back], async () => {
+                for (let r = 0; r < times; r++) {
+                  if (token !== epoch) throw Error("Cancelled");
+                  driver.press("tab");
+                  await delay(70);
+                }
+              }),
+            );
+          }
+          for (let r = switching && times > 1 ? times : 0; r < times; r++) {
             if (token !== epoch) throw Error("Cancelled");
             try {
               await syntheticInput.withKey(() => driver.press(s.text));
             } catch (e) {
               if (/Unsupported shortcut/.test(e.message)) {
-                result = `Unsupported shortcut "${s.text}". Use primary, shift, ctrl, alt, enter, tab, escape, space, up/down/left/right, or a-z/0-9.`;
+                result = `Unsupported shortcut "${s.text}". Use primary, shift, ctrl, alt, meta, enter, tab, escape, space, up/down/left/right, f1-f12, or a-z/0-9.`;
                 break;
               }
               throw e;
@@ -1568,6 +1633,26 @@ async function runAct(steps, localOnly = false) {
           await syntheticInput.withKey(() => driver.type(chunk));
           await delay(12);
         }
+      }
+      // Switching keys and the taskbar say nothing about what came forward.
+      if (
+        !localOnly &&
+        process.platform === "win32" &&
+        ((a === "press" &&
+          /(?:^|\+)\s*(?:alt|meta|win|windows|super)\s*(?:\+|$)|^(?:primary|ctrl)\s*\+\s*(?:shift\s*\+\s*)?[wnq]$/i.test(
+            s.text.trim(),
+          )) ||
+          (click && gate.ctx?.element?.r === "taskbar"))
+      ) {
+        await delay(260);
+        await check();
+        const front = driver.activeApp();
+        const title = driver.activeTitle().slice(0, 80);
+        notes.push(
+          !front || title === "Program Manager"
+            ? "The desktop is in front now"
+            : `In front now: ${front} "${title}"`,
+        );
       }
       if (!localOnly) {
         const navKey =
@@ -1661,7 +1746,10 @@ function connect() {
     audioEnabled: !!config.routerAudio,
     localVoice: mode === "chatgpt" && !!config.localVoice,
     language: languageCode(config.language),
-    preferences: [languageInstructions(config.language), config.preferences]
+    preferences: [
+      languageInstructions(config.language, app.getLocale()),
+      config.preferences,
+    ]
       .filter(Boolean)
       .join("\n"),
     cancel,
@@ -2065,12 +2153,13 @@ else
     position(94);
     if (process.platform === "win32")
       setInterval(() => {
-        if (!bar.isFocused()) previous = driver.active();
+        if (!bar.isDestroyed() && !bar.isFocused()) previous = driver.active();
       }, 200).unref();
     openShortcut.start(config.openShortcut);
     if (process.platform === "win32") {
       taskbarButton();
       warmWinUi();
+      readStartApps().catch(() => {});
     }
     if (process.argv.includes(settingsFlag))
       bar.webContents.once("did-finish-load", () => ui("openSettings"));

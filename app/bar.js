@@ -94,6 +94,9 @@ function setCaption(node, text) {
   const before = pill.getBoundingClientRect();
   pillGlide?.cancel();
   node.textContent = text;
+  // Long text keeps its end in view, where the newest words are.
+  node.scrollTop = node.scrollHeight;
+  node.classList.toggle("clipped", node.scrollHeight > node.clientHeight + 2);
   if (grew || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
   node.animate(
     [

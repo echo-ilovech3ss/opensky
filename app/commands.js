@@ -13,11 +13,17 @@ const programs = {
   camera: ["Photo Booth", "microsoft.windows.camera:"],
   spotify: ["Spotify", "spotify:"],
   chrome: ["Google Chrome", "chrome.exe"],
-  zen: ["Zen", "zen"],
+  // Found among the installed apps. "zen" alone makes Windows open a folder.
+  zen: ["Zen", null],
   slack: ["Slack", "slack:"],
   textedit: ["TextEdit", "notepad.exe"],
   notepad: ["TextEdit", "notepad.exe"],
 };
+const mac = process.platform === "darwin";
+// Examples steer the model, so they name apps this computer can have.
+const exampleApps = mac
+  ? "Zen, Adobe Photoshop, After Effects, Premiere Pro, VS Code, Photo Booth, Freeform, Discord, QuickTime Player"
+  : "Zen, Google Chrome, Adobe Photoshop, After Effects, Premiere Pro, VS Code, Discord, Spotify, WhatsApp, Task Manager";
 const appNames = [...Object.keys(programs), ...folders];
 
 function spoken(input) {
@@ -129,13 +135,16 @@ const windowPresets = [
   "center",
   "minimize",
   "hide",
+  // Closes one named window. Windows only.
+  ...(mac ? [] : ["close"]),
 ];
 const dragModifiers = ["shift", "alt", "ctrl", "primary", "meta"];
 const modifierAliases = {
   cmd: "primary",
   command: "primary",
-  super: "primary",
-  win: "primary",
+  super: mac ? "primary" : "meta",
+  win: mac ? "primary" : "meta",
+  windows: "meta",
   option: "alt",
   opt: "alt",
   control: "ctrl",
@@ -198,7 +207,7 @@ const shapeSchema = {
 const tool = {
   type: "function",
   name: "desktop",
-  description: `Perform 1–${maxSteps} ordered actions per call, including waits, drags, window tiling, ui_tree, zoom_inspect (lossless Retina closeup with 0–1000 coordinate rulers), and rich screen drawings/HUD widgets. Use theme with color and/or bg to change your on-screen text for the session, or text:'reset' to restore it. Coordinates and dimensions use 0 to 1000 on each axis. Inspect the new screen before the next batch.`,
+  description: `Perform 1–${maxSteps} ordered actions per call, including waits, drags, window tiling, ui_tree, zoom_inspect (sharp closeup with 0–1000 coordinate rulers), and rich screen drawings/HUD widgets. Use theme with color and/or bg to change your on-screen text for the session, or text:'reset' to restore it. Coordinates and dimensions use 0 to 1000 on each axis. Inspect the new screen before the next batch.`,
   parameters: {
     type: "object",
     required: ["steps"],
@@ -224,12 +233,11 @@ const tool = {
               description:
                 "Literal typing, label, shortcut, https:// URL, or app name (listed aliases: " +
                 appNames.join(", ") +
-                ", plus any installed app like Zen, Adobe Photoshop, After Effects, Premiere Pro, VS Code, Photo Booth, Freeform, Discord, QuickTime Player).",
+                `, plus any installed app like ${exampleApps}).`,
             },
             app: {
               type: "string",
-              description:
-                "Optional target app name when opening a URL, tiling a window, or reading ui_tree (e.g. Zen, Google Chrome, Safari).",
+              description: `Optional app name when opening a URL, arranging, focusing${mac ? "" : " or closing"} a window, or reading ui_tree (e.g. Zen, Google Chrome).`,
             },
             target: {
               type: "integer",
@@ -297,7 +305,9 @@ const tool = {
             preset: {
               type: "string",
               enum: windowPresets,
-              description: "Window tiling preset for window action.",
+              description: mac
+                ? "Window tiling preset for window action."
+                : "What to do with the window: focus brings it forward (also when minimized), close closes it, the rest arrange it.",
             },
             id: {
               type: "string",
@@ -811,7 +821,28 @@ function validate(steps) {
       }
     }
   }
-  return steps;
+  return joinSwitches(steps);
+}
+// Alt+Tab twice in a row only returns to the first window. Whoever asks for
+// that means two windows back, which takes one press of Alt and two of Tab.
+const switchKeys = /^alt\s*\+\s*(?:shift\s*\+\s*)?tab$/i;
+const isSwitch = (s) => s?.action === "press" && switchKeys.test(s.text || "");
+function joinSwitches(steps) {
+  const out = [];
+  for (const s of steps) {
+    const last = out.at(-1);
+    if (
+      isSwitch(s) &&
+      isSwitch(last) &&
+      s.text.toLowerCase() === last.text.toLowerCase()
+    )
+      out[out.length - 1] = {
+        ...last,
+        repeat: Math.min(12, (last.repeat || 1) + (s.repeat || 1)),
+      };
+    else out.push(s);
+  }
+  return out.length === steps.length ? steps : out;
 }
 module.exports = {
   local,
@@ -820,6 +851,7 @@ module.exports = {
   folders,
   windowPresets,
   validate,
+  isSwitch,
   tool,
   maxSteps,
 };

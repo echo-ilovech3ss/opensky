@@ -91,7 +91,9 @@ app
     );
     await win.loadFile(file);
     win.webContents.setAudioMuted(true);
-    win.show();
+    // The window tasks need no clicks, so they leave the user's focus alone.
+    if (only?.startsWith("windows")) win.showInactive();
+    else win.show();
     await sleep(900);
     const js = (code) => win.webContents.executeJavaScript(code);
     const bounds = win.getContentBounds();
@@ -99,7 +101,11 @@ app
     const hwnd = Number(win.getNativeWindowHandle().readBigUInt64LE());
     const read = async () => {
       const tree = await ui.readWinUiTree(physical, "", { hwnd });
-      if (tree) tree.openWindows = [];
+      if (tree) {
+        tree.openWindows = [];
+        tree.taskbarHidden = false;
+        tree.elements = tree.elements.filter((e) => e.r !== "taskbar");
+      }
       return tree;
     };
     const gray = (image) => {
@@ -250,11 +256,19 @@ app
         mine();
         for (const part of s.text.match(/.{1,60}/gsu) || []) driver.type(part);
       } else if (a === "press") {
-        mine();
         // Nothing that could close, switch or leave the window.
         if (/alt|meta|win|f\d|primary\+[wntq]/i.test(s.text))
-          outputs.at(-1).push(`${s.text} is not available here.`);
-        else driver.press(s.text);
+          outputs
+            .at(-1)
+            .push(
+              /\+[dm]$/i.test(s.text)
+                ? "The desktop is in front now"
+                : 'In front now: zen "New Tab"',
+            );
+        else {
+          mine();
+          driver.press(s.text);
+        }
       } else if (a === "ui_tree") {
         tree = (await read()) || tree;
         await scan();
@@ -267,7 +281,17 @@ app
         outputs
           .at(-1)
           .push(`Closeup of x=${s.x}..${s.x + s.w}, y=${s.y}..${s.y + s.h}.`);
-      } else if (["open", "terminal", "window", "record"].includes(a))
+      } else if (a === "open" || (a === "window" && s.app)) {
+        // Pretended, so nothing on this computer opens, moves or closes.
+        const app = String(s.app || s.text);
+        outputs
+          .at(-1)
+          .push(
+            s.preset === "close"
+              ? `Closed ${app}: "New Tab"`
+              : `Switched to ${app}: "New Tab"`,
+          );
+      } else if (["terminal", "window", "record"].includes(a))
         outputs.at(-1).push(`${a} is not available in this test.`);
       await sleep(80);
       return true;
@@ -396,6 +420,34 @@ app
       assert.equal(r.clicked.at(-1), id, `wanted ${id}`);
     const exactly = (id) => (r) => assert.deepEqual(r.clicked, [id]);
 
+    const did = (r, wanted) =>
+      assert.ok(
+        r.steps.length <= 2 && wanted(r.steps[0]),
+        JSON.stringify(r.steps),
+      );
+    const zen = (s) => /zen/i.test(s.app || s.text || "");
+    const brings = (s) =>
+      zen(s) &&
+      (s.action === "open" || (s.action === "window" && s.preset === "focus"));
+    await task("windows: open an app", "Open Zen", (r) => did(r, brings));
+    await task(
+      "windows: bring back a minimized one",
+      "Zen is minimized, bring it back up",
+      (r) => did(r, brings),
+    );
+    await task("windows: close one app", "Close Zen", (r) =>
+      did(r, (s) => zen(s) && s.action === "window" && s.preset === "close"),
+    );
+    await task("windows: two windows back", "Alt tab two windows back", (r) =>
+      did(
+        r,
+        (s) =>
+          s.action === "press" && /^alt\+tab$/i.test(s.text) && s.repeat === 2,
+      ),
+    );
+    await task("windows: show the desktop", "Show me the desktop", (r) =>
+      did(r, (s) => s.action === "press" && /^(meta|win)\+[dm]$/i.test(s.text)),
+    );
     await task(
       "tab among 50",
       "Switch to the tab called Tab 37 report.",

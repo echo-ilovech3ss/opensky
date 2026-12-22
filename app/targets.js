@@ -284,6 +284,18 @@ function landedOn(el, hitResult, tree = null) {
   }
   const a = plain(el.t);
   const b = plain(hit.t);
+  // Editors lay nameless layers over their text box, such as a placeholder.
+  // Clicking one is how a person puts the caret there.
+  if (
+    inputRoles.has(el.r) &&
+    !b &&
+    ["group", "pane", "custom", "statictext", "text", "document"].includes(
+      hit.r,
+    ) &&
+    app &&
+    hitResult.app === app
+  )
+    return true;
   // Two different buttons called "Edit" are not the same button.
   if (
     el.rid &&

@@ -563,6 +563,69 @@ function summarizeStep(s) {
   }
 }
 
+const keyNames = {
+  primary: process.platform === "darwin" ? "⌘" : "Ctrl",
+  meta: process.platform === "darwin" ? "⌘" : "Win",
+  ctrl: "Ctrl",
+  pageup: "Page Up",
+  pagedown: "Page Down",
+  volumeup: "Volume Up",
+  volumedown: "Volume Down",
+  volumemute: "Mute",
+  playpause: "Play/Pause",
+};
+// What a person should read while a step runs. Empty when it says nothing.
+function describeStep(s) {
+  const quoted = (t) => `“${String(t).trim()}”`;
+  const title = (t) => String(t).replace(/^\p{Ll}/u, (c) => c.toUpperCase());
+  const what = s.match ? ` ${quoted(s.match)}` : "";
+  switch (s?.action) {
+    case "open":
+      return `Opening ${/^https?:/i.test(s.text) ? String(s.text).replace(/^https?:\/\/(www\.)?|\/$/g, "") : title(s.text)}`;
+    case "type":
+      return `Typing ${quoted(s.text)}`;
+    case "press":
+      return `Pressing ${String(s.text)
+        .split("+")
+        .map((k) => k.trim().toLowerCase())
+        .filter(Boolean)
+        .map(
+          (k) => keyNames[k] || (k.length === 1 ? k.toUpperCase() : title(k)),
+        )
+        .join(" + ")}${s.repeat > 1 ? ` × ${s.repeat}` : ""}`;
+    case "click":
+      return `Clicking${what}`;
+    case "double_click":
+      return `Double-clicking${what}`;
+    case "right_click":
+      return `Right-clicking${what}`;
+    case "scroll":
+      return s.dy < 0 ? "Scrolling up" : "Scrolling down";
+    case "drag":
+    case "drag_path":
+      return "Dragging";
+    case "window": {
+      const app = s.app ? title(s.app) : "the window";
+      const verb = {
+        focus: "Switching to",
+        close: "Closing",
+        minimize: "Minimizing",
+        hide: "Minimizing",
+        maximize: "Maximizing",
+      }[s.preset];
+      return `${verb || "Moving"} ${app}`;
+    }
+    case "terminal":
+      return "Running a command";
+    case "record":
+      return "Recording the screen";
+    case "copy_region":
+      return "Copying the picture";
+    default:
+      return "";
+  }
+}
+
 function resolveTarget(tree, target) {
   if (!tree?.elements?.length || !Number.isInteger(target) || target < 1)
     return null;
@@ -579,7 +642,11 @@ function listed(tree, limit = 85) {
   const crowded = tree.elements.filter((e) => e.r === "tab").length > 12;
   const picked = [];
   for (let i = 0; i < tree.elements.length && picked.length < limit; i++)
-    if (!crowded || tree.elements[i].r !== "tab") picked.push(i);
+    if (
+      tree.elements[i].r !== "taskbar" &&
+      (!crowded || tree.elements[i].r !== "tab")
+    )
+      picked.push(i);
   return picked;
 }
 
@@ -603,7 +670,7 @@ function buildFrameMarks(tree, limit = 85) {
     if (
       !included.has(i) &&
       !e.occluded &&
-      ["textarea", "input", "search", "combobox"].includes(e.r)
+      ["textarea", "input", "search", "combobox", "taskbar"].includes(e.r)
     ) {
       marks.push({
         id: idOf(tree, i),
@@ -714,6 +781,20 @@ function formatUiContext(tree, history = [], drawn = "") {
         `Off-screen scrollable items: ${tree.offscreenAbove || 0} above, ${tree.offscreenBelow || 0} below (scroll inside that pane or use search to reveal).`,
       );
     }
+    const bar = tree.elements
+      .map((e, i) => ({ e, id: idOf(tree, i) }))
+      .filter(({ e }) => e.r === "taskbar" && !e.occluded);
+    if (bar.length)
+      lines.push(
+        `Windows taskbar (click with target:<id>; "running window" means it is open): ${bar
+          .slice(0, 40)
+          .map(({ e, id }) => `#${id} "${e.t.slice(0, 60)}"`)
+          .join(" | ")}`,
+      );
+    else if (tree.taskbarHidden)
+      lines.push(
+        "The Windows taskbar hides itself and is not on screen now, so there are no app icons to click. Use open or window focus to bring an app forward.",
+      );
     const shown = listed(tree);
     const beside = (e) => {
       const row = rowName(tree, e);
@@ -733,6 +814,7 @@ function formatUiContext(tree, history = [], drawn = "") {
     const more =
       tree.elements.length -
       shown.length -
+      tree.elements.filter((e) => e.r === "taskbar").length -
       (shown.some((i) => tree.elements[i].r === "tab")
         ? 0
         : tree.elements.filter((e) => e.r === "tab").length);
@@ -848,5 +930,6 @@ module.exports = {
   resolveTargetByText,
   buildFrameMarks,
   summarizeStep,
+  describeStep,
   formatUiContext,
 };

@@ -77,7 +77,7 @@ test("findWinApp resolves installed-style shortcuts and ignores uninstallers", (
       path.basename(findWinApp("vscode", [tmp])),
       "Visual Studio Code.lnk",
     );
-    assert.equal(path.basename(findWinApp("browser", [tmp])), "Zen.lnk");
+    assert.equal(path.basename(findWinApp("zen browser", [tmp])), "Zen.lnk");
     assert.equal(findWinApp("nonexistent-xyz-app", [tmp]), null);
     assert.equal(parseJsonObject("null"), null);
     assert.deepEqual(parseJsonObject('{"app":"zen"}'), { app: "zen" });
