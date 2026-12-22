@@ -215,6 +215,7 @@ function release() {
 }
 let playCtx = null,
   playMeter = null,
+  playSinkId = "",
   nextPlayTime = 0;
 const playingSources = new Set();
 function stopAudioOut() {
@@ -235,6 +236,15 @@ function playPcmChunks(chunks) {
       playMeter.fftSize = 512;
       playMeter.connect(playCtx.destination);
       nextPlayTime = playCtx.currentTime;
+      playSinkId = "";
+    }
+    const desiredSink = prefs?.speakerId || "";
+    if (desiredSink !== playSinkId && typeof playCtx.setSinkId === "function") {
+      playSinkId = desiredSink;
+      playCtx.setSinkId(desiredSink).catch(() => {
+        if (desiredSink) playCtx.setSinkId("").catch(() => {});
+        playSinkId = "";
+      });
     }
     if (playCtx.state === "suspended") playCtx.resume().catch(() => {});
     for (const chunk of chunks) {
@@ -285,9 +295,25 @@ async function startVoice(automatic) {
     if (v === version && session.capture) await capture();
     return;
   }
-  const mic = await navigator.mediaDevices.getUserMedia({
-    audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
-  });
+  const audio = {
+    channelCount: 1,
+    echoCancellation: true,
+    noiseSuppression: true,
+  };
+  const micId = session.micId || prefs?.micId || "";
+  let mic;
+  try {
+    mic = await navigator.mediaDevices.getUserMedia({
+      audio: micId ? { ...audio, deviceId: { exact: micId } } : audio,
+    });
+  } catch (e) {
+    if (
+      !micId ||
+      (e?.name !== "OverconstrainedError" && e?.name !== "NotFoundError")
+    )
+      throw e;
+    mic = await navigator.mediaDevices.getUserMedia({ audio });
+  }
   if (v !== version) {
     mic.getTracks().forEach((t) => t.stop());
     return;

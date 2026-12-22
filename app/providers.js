@@ -153,6 +153,12 @@ function saveConfig(config, prefs, storage, env = process.env) {
     ...(typeof prefs.virtualCursor === "boolean"
       ? { virtualCursor: prefs.virtualCursor }
       : {}),
+    ...(typeof prefs.micId === "string"
+      ? { micId: prefs.micId.trim().slice(0, 256) }
+      : {}),
+    ...(typeof prefs.speakerId === "string"
+      ? { speakerId: prefs.speakerId.trim().slice(0, 256) }
+      : {}),
     ...(typeof prefs.thinkingLevel === "string"
       ? {
           thinkingLevel: ["MINIMAL", "LOW", "MEDIUM", "HIGH"].includes(

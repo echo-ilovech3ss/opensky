@@ -184,3 +184,47 @@ test("copy_text validates, describes, and is allowed without coordinates", () =>
   assert.equal(evaluateStep(paste, { platform: "darwin" }).decision, "allow");
   assert.equal(validate([{ action: "window", preset: "close" }]).length, 1);
 });
+
+test("saveConfig persists trimmed micId and speakerId and preserves them when omitted", () => {
+  const { saveConfig, defaults } = require("../app/providers");
+  const base = { provider: "gemini", models: {} };
+  const fakeStorage = {
+    isEncryptionAvailable: () => false,
+  };
+  const saved = saveConfig(
+    base,
+    {
+      provider: "gemini",
+      model: defaults.gemini,
+      preferences: "",
+      micId: "  mic-123  ",
+      speakerId: "  spk-456  ",
+    },
+    fakeStorage,
+    { GEMINI_API_KEY: "test-key" },
+  );
+  assert.equal(saved.micId, "mic-123");
+  assert.equal(saved.speakerId, "spk-456");
+  const kept = saveConfig(
+    saved,
+    { provider: "gemini", model: defaults.gemini, preferences: "" },
+    fakeStorage,
+    { GEMINI_API_KEY: "test-key" },
+  );
+  assert.equal(kept.micId, "mic-123");
+  assert.equal(kept.speakerId, "spk-456");
+  const cleared = saveConfig(
+    kept,
+    {
+      provider: "gemini",
+      model: defaults.gemini,
+      preferences: "",
+      micId: "",
+      speakerId: "",
+    },
+    fakeStorage,
+    { GEMINI_API_KEY: "test-key" },
+  );
+  assert.equal(cleared.micId, "");
+  assert.equal(cleared.speakerId, "");
+});

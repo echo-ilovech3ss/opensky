@@ -661,10 +661,55 @@ async function openSettings(saved, reconnect = false) {
   $("modelSpeed").value = prefs.modelSpeed;
   $("keepFocus").value = prefs.keepFocus;
   $("autoListen").checked = prefs.autoListen;
+  await loadAudioDevices(true);
   tabs("Connection");
   sky.send("resize", document.querySelector("main").offsetHeight + 32);
   await loadProvider(false, first || reconnect);
 }
+async function loadAudioDevices(reset = false) {
+  const mic = $("micDevice");
+  const speaker = $("speakerDevice");
+  if (!mic || !speaker) return;
+  const savedMic = prefs?.micId || "";
+  const savedSpeaker = prefs?.speakerId || "";
+  let devices = [];
+  try {
+    devices = (await navigator.mediaDevices?.enumerateDevices?.()) || [];
+  } catch {}
+  const fill = (select, kind, fallbackLabel, saved) => {
+    const keep = reset ? saved : select.value;
+    const rows = devices.filter(
+      (d) =>
+        d.kind === kind &&
+        d.deviceId &&
+        d.deviceId !== "default" &&
+        d.deviceId !== "communications",
+    );
+    select.innerHTML = "";
+    const def = document.createElement("option");
+    def.value = "";
+    def.textContent = tr("System default");
+    select.append(def);
+    rows.forEach((d, i) => {
+      const opt = document.createElement("option");
+      opt.value = d.deviceId;
+      opt.textContent = d.label || `${tr(fallbackLabel)} ${i + 1}`;
+      select.append(opt);
+    });
+    if (keep && !rows.some((d) => d.deviceId === keep)) {
+      const opt = document.createElement("option");
+      opt.value = keep;
+      opt.textContent = tr("Unavailable device");
+      select.append(opt);
+    }
+    select.value = keep || "";
+  };
+  fill(mic, "audioinput", "Microphone", savedMic);
+  fill(speaker, "audiooutput", "Speaker", savedSpeaker);
+}
+navigator.mediaDevices?.addEventListener?.("devicechange", () => {
+  if (!$("settings").hidden) loadAudioDevices();
+});
 $("back").onclick = closeSettings;
 $("gear").onclick = () => openSettings();
 async function save(listen) {
@@ -734,6 +779,8 @@ async function save(listen) {
       mouseSpeed: $("mouseSpeed").value,
       modelSpeed: $("modelSpeed").value,
       keepFocus: $("keepFocus").value,
+      micId: $("micDevice").value,
+      speakerId: $("speakerDevice").value,
       autoListen: canSpeak() && $("autoListen").checked && (!first || start),
     });
     applyLanguage(prefs);

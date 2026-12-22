@@ -595,6 +595,8 @@ function settings() {
     thinkingLevel: config.thinkingLevel || "",
     proactiveVideo: !!config.proactiveVideo,
     mouseSpeed: mouseSpeed(config),
+    micId: config.micId || "",
+    speakerId: config.speakerId || "",
     modelSpeed: config.modelSpeed === "fastest" ? "fastest" : "default",
     keepFocus: focusMode(config.keepFocus),
     pointerMode: pointerMode(config.pointerMode),
@@ -1993,7 +1995,11 @@ ipcMain.handle("voice", async (_, automatic = false) => {
   if (requested !== epoch) return;
   const rate = client.rate || 24000;
   let usingNativeMic = false;
-  if (mac && (app.isPackaged || process.env.OPENSKY_NATIVE_MIC === "1")) {
+  if (
+    mac &&
+    !config.micId &&
+    (app.isPackaged || process.env.OPENSKY_NATIVE_MIC === "1")
+  ) {
     stopNativeMic();
     try {
       nativeMic = await startNativeMic(
@@ -2021,7 +2027,13 @@ ipcMain.handle("voice", async (_, automatic = false) => {
   watchEscape();
   setSessionState("listening");
   status(tr("Listening…"));
-  return { capture: !driver.hypr, rate, nativeMic: usingNativeMic };
+  return {
+    capture: !driver.hypr,
+    rate,
+    nativeMic: usingNativeMic,
+    micId: config.micId || "",
+    speakerId: config.speakerId || "",
+  };
 });
 // Prepare the local CLI during typing. No microphone, frames or prompt are sent.
 ipcMain.on("warm", () => {
