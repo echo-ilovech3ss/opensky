@@ -6,44 +6,72 @@ const { readLabel } = require("./pointing");
 const { isLoud } = require("./speech");
 const { google, router } = require("./gemini-wire");
 const { liveModels } = require("./providers");
-const { TaskLedger, isStopCommand, joinUtterance } = require("./task");
+const {
+  TaskLedger,
+  isStopCommand,
+  isPotentiallyIrreversible,
+  joinUtterance,
+} = require("./task");
 
 const jpeg = "data:image/jpeg;base64,";
-const frameInterval = 1000;
+// Google Live API documents a 1 FPS cap on realtimeInput.video.
+const FRAME_INTERVAL = 1000;
+// Poll locally faster while idle so screen changes are sent as soon as the cap allows.
+const POLL_INTERVAL = 250;
 
 // One capture at a time. Skip unchanged background frames.
 // A tool result must never be paired with a frame taken before the action.
 class ScreenStream {
-  constructor(frame, send, error) {
+  constructor(
+    frame,
+    send,
+    error,
+    { frameInterval = FRAME_INTERVAL, pollInterval = POLL_INTERVAL } = {},
+  ) {
     this.frame = frame;
     this.send = send;
     this.error = error;
+    this.frameInterval = frameInterval;
+    this.pollInterval = Math.min(pollInterval, frameInterval);
     this.lastSent = -Infinity;
     this.controller = new AbortController();
+    this.waitController = null;
   }
   close() {
     clearTimeout(this.timer);
+    this.waitController?.abort();
     this.controller.abort();
     this.previous = null;
   }
   async update(inline = false) {
     const { signal } = this.controller;
+    // Inline captures (post-action / turn frames) must not sit behind a
+    // background rate-limit sleep, and must never send a stale pre-action frame.
+    if (inline) this.waitController?.abort();
     while (this.reading) await this.reading;
     if (signal.aborted) return;
     clearTimeout(this.timer);
-    this.reading = this.capture(signal, inline);
+    const waitController = inline ? null : new AbortController();
+    this.waitController = waitController;
+    this.reading = this.capture(signal, waitController?.signal, inline);
+    let sentNow = false;
     try {
-      return await this.reading;
+      const result = await this.reading;
+      sentNow = result?.sent === true;
+      return inline ? result?.data : undefined;
     } finally {
       this.reading = null;
-      if (!signal.aborted && this.continuous)
+      if (this.waitController === waitController) this.waitController = null;
+      if (!signal.aborted && this.continuous) {
+        const nextDelay = sentNow ? this.frameInterval : this.pollInterval;
         this.timer = setTimeout(
           () => this.update().catch(this.error),
-          frameInterval,
+          nextDelay,
         );
+      }
     }
   }
-  async capture(signal, inline) {
+  async capture(signal, waitSignal, inline) {
     let frame = await this.frame(this.continuous);
     // Gemini's ordered content and tool responses accept an inline image.
     // This keeps a new observation tied to the exact request that needs it.
@@ -51,23 +79,41 @@ class ScreenStream {
       if (!frame?.startsWith(jpeg))
         throw Error("Missing Gemini Live screen frame.");
       this.previous = frame;
-      return frame.slice(jpeg.length);
+      return { data: frame.slice(jpeg.length), sent: false };
     }
-    if (signal.aborted || !frame || this.previous === frame) return;
-    const wait = this.lastSent + frameInterval - performance.now();
+    if (
+      signal.aborted ||
+      waitSignal?.aborted ||
+      !frame ||
+      this.previous === frame
+    )
+      return { sent: false };
+    const wait = this.lastSent + this.frameInterval - performance.now();
     if (wait > 0) {
       // A just-completed action may still have the same view. In that case
       // we already returned above, without holding up the tool response.
-      await delay(Math.ceil(wait), null, { signal }).catch(() => {});
-      if (signal.aborted) return;
+      const sleepSignal = waitSignal
+        ? AbortSignal.any([signal, waitSignal])
+        : signal;
+      await delay(Math.ceil(wait), null, { signal: sleepSignal }).catch(
+        () => {},
+      );
+      if (signal.aborted || waitSignal?.aborted) return { sent: false };
       frame = await this.frame(this.continuous);
     }
-    if (signal.aborted || !frame || this.previous === frame) return;
+    if (
+      signal.aborted ||
+      waitSignal?.aborted ||
+      !frame ||
+      this.previous === frame
+    )
+      return { sent: false };
     if (!frame.startsWith(jpeg))
       throw Error("Gemini Live needs a JPEG screen frame.");
     this.send(frame.slice(jpeg.length));
     this.lastSent = performance.now();
     this.previous = frame;
+    return { sent: true };
   }
 }
 
@@ -97,6 +143,7 @@ class Gemini {
       {
         thinkingLevel: this.thinkingLevel,
         proactiveVideo: !!this.proactiveVideo,
+        modelSpeed: this.modelSpeed,
       },
     );
     this.rate = this.wire.rate;
@@ -104,6 +151,7 @@ class Gemini {
     this.task = new TaskLedger();
     this.utterance = "";
     this.hearing = false;
+    this.userSpeaking = false;
     this.reconnects = 0;
   }
   async voiceReady() {
@@ -262,7 +310,14 @@ class Gemini {
     this.utteranceTimer = null;
     this.utterance = "";
     this.hearing = false;
+    this.userSpeaking = false;
     this.stoppedByUser = false;
+    this.deadlineHeld = false;
+    if (this.paused || this.pausedState) {
+      this.paused = false;
+      this.pausedState = null;
+      this.onResumeCancelled?.("new-request");
+    }
     this.task.reset();
     const turn = (this.turn = {
       rounds: 0,
@@ -280,6 +335,10 @@ class Gemini {
   }
   deadline(turn) {
     clearTimeout(this.timer);
+    if (this.deadlineHeld) {
+      this.timer = null;
+      return;
+    }
     this.timer = setTimeout(() => {
       if (this.turn !== turn || this.closed) return;
       if ((turn.timeoutRetries || 0) < 2 && this.reconnects < 3) {
@@ -289,6 +348,16 @@ class Gemini {
         this.fail("Gemini Live timed out. Start again to retry.");
       }
     }, 30000);
+  }
+  holdDeadline(held) {
+    this.deadlineHeld = !!held;
+    if (this.closed) return;
+    if (this.deadlineHeld) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    } else if (this.turn) {
+      this.deadline(this.turn);
+    }
   }
   async recover(fallbackMessage, staleTurn = null) {
     if (this.closed || this.recovering) return;
@@ -420,13 +489,15 @@ class Gemini {
   }
   async deliverSteering(turn) {
     if (this.closed || this.turn !== turn) return;
-    const pending = this.task.undeliveredSteering();
-    if (!pending.length || turn.pending || turn.delivering) return;
+    const entries = this.task.undeliveredSteeringEntries();
+    if (!entries.length || turn.pending || turn.delivering) return;
     turn.delivering = true;
+    const ids = entries.map((e) => e.id);
+    let sent = false;
     try {
       const note =
         "[User spoke while you were working. Apply this to the same task and keep going unless it asks you to stop]:\n" +
-        pending.join("\n");
+        entries.map((e) => e.text).join("\n");
       if (this.direct) {
         const data = await this.screen.update(true);
         if (this.closed || this.turn !== turn || turn.pending) return;
@@ -440,11 +511,21 @@ class Gemini {
         if (this.closed || this.turn !== turn || turn.pending) return;
         for (const message of this.wire.text(note)) this.send(message);
       }
-      this.task.markSteeringDelivered();
+      this.task.markSteeringDelivered(ids);
+      sent = true;
       this.arm();
       this.deadline(turn);
     } finally {
       turn.delivering = false;
+      if (
+        sent &&
+        !this.closed &&
+        this.turn === turn &&
+        !turn.pending &&
+        this.task.undeliveredSteering().length
+      ) {
+        this.deliverSteering(turn).catch((e) => this.fail(e.message));
+      }
     }
   }
   async ask(text) {
@@ -504,17 +585,26 @@ class Gemini {
       this.barge();
       return;
     }
+    if (e.started || e.transcript?.trim()) this.heardAt = performance.now();
     if (e.started) {
       this.stoppedByUser = false;
       this.speaking = true;
+      this.userSpeaking = true;
       this.readContext();
       const active = this.turn;
       if (!this.working(active)) {
         this.barge();
+        // Keep userSpeaking true for the utterance that just started.
+        this.userSpeaking = true;
         return;
       }
-      // The user is talking over a running task. Do not abort it; capture the
-      // utterance and steer the same task with it once speech ends.
+      // The user is talking over a running task. Preserve any buffered
+      // steering text from a brief pause before starting the new capture.
+      const buffered = this.utterance.trim();
+      if (buffered && !this.stopIfRequested(buffered)) {
+        this.queueSteering(buffered, "voice", active);
+      }
+      if (this.turn !== active) return;
       this.stopAudio?.();
       this.utterance = "";
       this.hearing = true;
@@ -533,7 +623,10 @@ class Gemini {
       this.speaking = false;
       if (!this.turn) {
         if (this.stoppedByUser && !e.transcript?.trim()) return;
+        // The first words open the turn while the sentence is still going.
+        const talking = this.userSpeaking;
         this.begin();
+        this.userSpeaking = talking;
       }
     }
     const turn = this.turn;
@@ -560,6 +653,7 @@ class Gemini {
         }
       }
     }
+    if (e.speechEnd) this.userSpeaking = false;
     if (e.speechEnd && this.hearing) {
       this.finishUtterance(turn);
       if (this.turn !== turn) return;
@@ -987,6 +1081,36 @@ class Gemini {
     }
     if (!this.screen.previous)
       throw Error("Waiting for a screen image. Retry your request.");
+    // During early start (user is still mid-sentence), hold irreversible
+    // actions until the utterance ends so an unfinished phrase cannot send,
+    // delete, purchase, or run a destructive command.
+    if (
+      this.userSpeaking &&
+      // A lost end-of-speech event must not hold these actions forever.
+      performance.now() - this.heardAt < 5000 &&
+      batches.some((steps) => isPotentiallyIrreversible(steps))
+    ) {
+      for (const id of ids) this.seen.add(id);
+      const data = this.screen.previous.startsWith(jpeg)
+        ? this.screen.previous.slice(jpeg.length)
+        : "";
+      const progress = this.task.active ? this.task.context() : "";
+      const holdMsg =
+        "Held: the user is still speaking. Do NOT execute irreversible actions (send, delete, purchase, submit, or destructive commands) until they finish speaking and confirm. Safe reversible first steps may run now.";
+      const heldResults = calls.map((c) => ({
+        id: c.id,
+        name: "desktop",
+        response: {
+          output: progress ? holdMsg + "\n\n" + progress : holdMsg,
+        },
+      }));
+      this.log?.("early-start-held", { ids: [...ids] });
+      turn.toolTurn = this.direct;
+      this.deadline(turn);
+      for (const message of this.wire.results(heldResults, data))
+        this.send(message);
+      return;
+    }
     if (!this.task.active)
       this.task.start(turn.request || "Complete the user's request.");
     if (single) {
@@ -1109,6 +1233,9 @@ class Gemini {
         if (!String(lastRes.output).includes("[Desktop Context]"))
           lastRes.output = lastRes.output + "\n\n" + ctx;
       }
+      const progressEntries = results.length
+        ? this.task.undeliveredSteeringEntries()
+        : [];
       const progress = results.length ? this.task.context() : "";
       if (progress) {
         const lastRes = results.at(-1).response;
@@ -1124,7 +1251,8 @@ class Gemini {
         extraImages,
       ))
         this.send(message);
-      if (progress) this.task.markSteeringDelivered();
+      if (progressEntries.length)
+        this.task.markSteeringDelivered(progressEntries.map((e) => e.id));
     } catch (e) {
       if (this.turn === turn) throw e;
     }
@@ -1136,6 +1264,13 @@ class Gemini {
     this.utteranceTimer = null;
     this.utterance = "";
     this.hearing = false;
+    this.userSpeaking = false;
+    this.deadlineHeld = false;
+    if (this.paused || this.pausedState) {
+      this.paused = false;
+      this.pausedState = null;
+      this.onResumeCancelled?.("new-request");
+    }
     if (this.confirmHighlighted) {
       this.clearOverlay?.("confirm-target");
       this.clearOverlay?.("confirm-label");
@@ -1150,12 +1285,87 @@ class Gemini {
     this.cancel();
     this.done("Listening…");
   }
+  async setPaused(paused, note = "") {
+    if (paused) {
+      if (this.closed || this.paused) return false;
+      const goal = this.task?.goal || this.turn?.request || "";
+      if (!goal && !this.turn) return false;
+      const pending = this.turn?.pending ? [...this.turn.pending] : [];
+      this.pausedState = {
+        goal,
+        request: this.turn?.request || goal,
+        pending,
+      };
+      this.paused = true;
+      this.deadlineHeld = false;
+      this.stopAudio?.();
+      this.speaking = false;
+      clearTimeout(this.utteranceTimer);
+      this.utteranceTimer = null;
+      this.utterance = "";
+      this.hearing = false;
+      clearTimeout(this.timer);
+      const stale = this.turn;
+      this.turn = null;
+      stale?.controller?.abort();
+      this.cancel();
+      return true;
+    }
+    const saved = this.pausedState;
+    this.pausedState = null;
+    this.paused = false;
+    if (!saved || this.closed || this.turn) return false;
+    const wasReady = !!this.ready;
+    await this.connect();
+    if (this.closed || this.turn) return false;
+    const turn = (this.turn = {
+      rounds: 0,
+      reply: "",
+      audio: [],
+      voiced: false,
+      request: saved.request || saved.goal || "",
+      controller: new AbortController(),
+    });
+    const ctx = await this.readContext();
+    if (this.closed || this.turn !== turn) return false;
+    const data = await this.screen.update(this.direct);
+    if (this.closed || this.turn !== turn) return false;
+    const text = [
+      note ||
+        "[User took control and is now idle. Inspect this fresh screenshot and context, then continue the task from the current screen state. Never replay old coordinates.]",
+      this.task.context(),
+      ctx,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    if (wasReady && saved.pending?.length && this.direct) {
+      const replies = saved.pending.map((id) => ({
+        id,
+        name: "desktop",
+        response: { output: text },
+      }));
+      for (const message of this.wire.results(replies, data))
+        this.send(message);
+    } else {
+      for (const message of this.wire.text(text, data)) this.send(message);
+    }
+    this.task.markSteeringDelivered();
+    this.arm();
+    this.prepare?.();
+    this.status("Working…");
+    this.deadline(turn);
+    return true;
+  }
   interrupt() {
     this.stopAudio?.();
     clearTimeout(this.utteranceTimer);
     this.utteranceTimer = null;
     this.utterance = "";
     this.hearing = false;
+    this.userSpeaking = false;
+    this.deadlineHeld = false;
+    this.paused = false;
+    this.pausedState = null;
     if (this.confirmHighlighted) {
       this.clearOverlay?.("confirm-target");
       this.clearOverlay?.("confirm-label");
@@ -1191,6 +1401,10 @@ class Gemini {
     this.utteranceTimer = null;
     this.utterance = "";
     this.hearing = false;
+    this.userSpeaking = false;
+    this.deadlineHeld = false;
+    this.paused = false;
+    this.pausedState = null;
     if (this.confirmHighlighted) {
       this.clearOverlay?.("confirm-target");
       this.clearOverlay?.("confirm-label");
@@ -1209,4 +1423,4 @@ class Gemini {
     this.error(message);
   }
 }
-module.exports = { Gemini };
+module.exports = { Gemini, ScreenStream };

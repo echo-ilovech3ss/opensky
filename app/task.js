@@ -78,10 +78,43 @@ function describeStep(step) {
   }
 }
 
+const irreversibleLabelRegex =
+  /\b(?:send|delete|remove|erase|trash|empty(?:\s+(?:the\s+)?)?(?:recycle\s+bin|trash)|buy|purchase|checkout|place\s+order|pay|submit|confirm|unsubscribe|revoke|discard|format|wipe|factory\s+reset|post|publish|tweet|transfer)\b/i;
+
+const irreversibleCommandRegex =
+  /\b(?:rm|del|erase|rmdir|rd|remove-item|clear-recyclebin|mkfs|dd|truncate|shutdown|reboot|stop-process|format)(?=[\s.;]|$)|\b(?:git\s+(?:push|clean|reset\s+--hard)|drop\s+(?:table|database)|npm\s+publish)\b/i;
+
+function isPotentiallyIrreversible(steps) {
+  const list = Array.isArray(steps) ? steps : [steps];
+  for (const s of list) {
+    if (!s || typeof s !== "object") continue;
+    if (
+      (s.action === "click" || s.action === "double_click") &&
+      typeof s.match === "string" &&
+      irreversibleLabelRegex.test(s.match)
+    ) {
+      return true;
+    }
+    if (
+      s.action === "terminal" &&
+      typeof s.text === "string" &&
+      irreversibleCommandRegex.test(s.text)
+    ) {
+      return true;
+    }
+    // Enter is how most messages are sent, and it carries no label to check.
+    if (s.action === "press" && /(?:^|\+)\s*(?:enter|return)$/i.test(s.text)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 class TaskLedger {
   constructor({ maxActions = 40, maxSteering = 12 } = {}) {
     this.maxActions = maxActions;
     this.maxSteering = maxSteering;
+    this.nextSteeringId = 1;
     this.reset();
   }
   reset() {
@@ -122,7 +155,11 @@ class TaskLedger {
     const clean = cleanText(text, 300);
     if (!clean) return false;
     if (this.steering.at(-1)?.text === clean) return false;
-    this.steering.push({ text: clean, delivered: false });
+    this.steering.push({
+      id: this.nextSteeringId++,
+      text: clean,
+      delivered: false,
+    });
     if (this.steering.length > this.maxSteering)
       this.steering.splice(0, this.steering.length - this.maxSteering);
     return true;
@@ -130,8 +167,20 @@ class TaskLedger {
   undeliveredSteering() {
     return this.steering.filter((s) => !s.delivered).map((s) => s.text);
   }
-  markSteeringDelivered() {
-    for (const s of this.steering) s.delivered = true;
+  undeliveredSteeringEntries() {
+    return this.steering
+      .filter((s) => !s.delivered)
+      .map((s) => ({ id: s.id, text: s.text }));
+  }
+  markSteeringDelivered(ids) {
+    if (!ids) {
+      for (const s of this.steering) s.delivered = true;
+      return;
+    }
+    const set = ids instanceof Set ? ids : new Set(ids);
+    for (const s of this.steering) {
+      if (set.has(s.id)) s.delivered = true;
+    }
   }
   context() {
     if (!this.active) return "";
@@ -158,6 +207,7 @@ class TaskLedger {
 module.exports = {
   TaskLedger,
   isStopCommand,
+  isPotentiallyIrreversible,
   joinUtterance,
   describeStep,
 };
