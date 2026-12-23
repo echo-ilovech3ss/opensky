@@ -382,17 +382,6 @@
               <option value="">System default</option>
             </select>
           </label>
-          <label class="row" for="weeklyHours">
-            Weekly limit
-            <select id="weeklyHours" aria-describedby="weeklyHint">
-              <option value="0">None</option>
-              <option value="5">5 hours</option>
-              <option value="10">10 hours</option>
-              <option value="20">20 hours</option>
-              <option value="40">40 hours</option>
-            </select>
-          </label>
-          <p id="weeklyHint"></p>
           <div class="row">
             <span>Memory</span>
             <button type="button" id="resetMemory">Reset memory</button>
@@ -484,14 +473,6 @@
       </button>
     </div>
     <div id="hint" role="status" hidden><span id="hintText"></span></div>
-    <div id="usage" role="status" hidden>
-      <svg viewBox="0 0 24 24" aria-hidden="true">
-        <path d="M4.5 17.5a9 9 0 1 1 15 0" />
-        <path d="m12 13.5 4-4.5" />
-        <circle cx="12" cy="13.5" r="1.2" fill="currentColor" />
-      </svg>
-      <span id="usageText"></span>
-    </div>
     <section
       id="confirm"
       role="alertdialog"

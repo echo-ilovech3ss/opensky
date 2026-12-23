@@ -25,8 +25,6 @@ let voice = false,
   linkText = "",
   hintText = "",
   hintTimer = null,
-  usageText = "",
-  usageTimer = null,
   livePhase = "idle",
   starting = false,
   // Whether the flower is unfolded into the bar you can type in.
@@ -41,7 +39,7 @@ const video = document.createElement("video");
 video.muted = true;
 // The window covers only what is drawn, so clicks beside the flower reach the
 // app underneath.
-const parts = ["voiceBloom", "task", "hint", "usage", "confirm"].map($);
+const parts = ["voiceBloom", "task", "hint", "confirm"].map($);
 parts.push(document.querySelector("main"));
 let lastSize = "";
 function fit() {
@@ -199,7 +197,6 @@ function refresh() {
         : hintText;
   $("hintText").textContent = hint;
   $("hint").hidden = !isCompact || !hint;
-  $("usage").hidden = !isCompact || !usageText || !!hint || !!confirming;
   const bloom = $("voiceBloom");
   bloom.classList.toggle("speaking", livePhase === "speaking");
   bloom.classList.toggle("working", busy);
@@ -214,14 +211,6 @@ function hint(text) {
       hintText = "";
       refresh();
     }, 4000);
-  refresh();
-}
-// "Weekly usage · 10%" under the task's name, for a moment.
-function showUsage(text) {
-  clearTimeout(usageTimer);
-  usageText = text || "";
-  $("usageText").textContent = usageText;
-  if (usageText) usageTimer = setTimeout(() => showUsage(""), 15000);
   refresh();
 }
 function status(text) {
@@ -324,7 +313,6 @@ function reset() {
   closeConfirm();
   linkText = "";
   hintText = "";
-  showUsage("");
   starting = false;
   livePhase = "idle";
   refresh();
@@ -662,9 +650,6 @@ sky.on("ui", async (name, data) => {
       break;
     case "hint":
       hint(data);
-      break;
-    case "usage":
-      showUsage(data);
       break;
     case "glass":
       glass.show(data);

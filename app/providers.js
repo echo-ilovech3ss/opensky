@@ -1,7 +1,6 @@
 const { mouseSpeed } = require("./motion");
 const { focusMode } = require("./session-controls");
 const { languageCode } = require("./languages");
-const { weeklyHours } = require("./usage");
 const { localModel, studioId } = require("./local-services");
 const { normalizeBaseUrl } = require("./gateway-url");
 const names = {
@@ -134,7 +133,6 @@ function saveConfig(config, prefs, storage, env = process.env) {
         ? "fastest"
         : "default",
     keepFocus: focusMode(prefs.keepFocus ?? config.keepFocus),
-    weeklyHours: weeklyHours(prefs.weeklyHours ?? config.weeklyHours),
     localVoice:
       id === "chatgpt" && typeof prefs.localVoice === "boolean"
         ? prefs.localVoice

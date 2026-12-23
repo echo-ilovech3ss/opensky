@@ -49,7 +49,7 @@ app
       );
     await paint("#30a050");
     await run(`$("settings").hidden=true;$("command").hidden=false;voice=true;busy=true;
-    taskTitle="Resume AWS project";showUsage("Weekly usage · 10%");refresh();void 0`);
+    taskTitle="Resume AWS project"; refresh();void 0`);
     // The bar first asks for its own size.
     await wait(400);
     bar.setBounds({

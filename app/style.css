@@ -589,8 +589,7 @@ body:hover #fold,
   opacity: 1;
 }
 #task,
-#hint,
-#usage {
+#hint {
   position: relative;
   z-index: 2;
   display: flex;
@@ -646,24 +645,13 @@ body.compact:not(.unfolded) #task {
   position: absolute;
   inset: -5px -5px -5px -7px;
 }
-#hint,
-#usage {
+#hint {
   font-weight: 550;
   animation: arrive 200ms ease-out;
 }
-#usage {
-  gap: 5px;
-  padding: 0 12px 0 9px;
-  font-variant-numeric: tabular-nums;
-}
-#usage svg {
-  width: 14px;
-  height: 14px;
-  color: #5c5f60;
-}
 /* What is behind the pill, blurred. It lies over the plain background, which
    stays for when there is no picture of the screen. */
-:is(main, #task, #hint, #usage, #confirm) {
+:is(main, #task, #hint, #confirm) {
   position: relative;
   isolation: isolate;
 }
@@ -683,8 +671,7 @@ body.compact:not(.unfolded) #task {
 }
 /* Darker, because the glass can turn gray over a dark window. */
 body.glassy #prompt::placeholder,
-body.glassy #command :is(#go:not(.text), #gear),
-body.glassy #usage svg {
+body.glassy #command :is(#go:not(.text), #gear) {
   color: #4a4d4e;
 }
 body.glassy #confirmDetail {
