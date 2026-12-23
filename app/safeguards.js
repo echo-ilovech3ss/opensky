@@ -9,6 +9,8 @@ const {
   isForeignSearch,
 } = require("./words");
 
+const { inChat } = require("./sites");
+
 const SEND_COUNTDOWN_SECONDS = 5;
 
 const NON_MUTATING_ACTIONS = new Set([
@@ -302,7 +304,7 @@ function isChatOrMailContext(t) {
   if (CHAT_OR_MAIL_APP_RE.test(app)) return true;
   if (CHAT_OR_MAIL_TITLE_RE.test(`${t.window} ${t.url}`)) return true;
   if (isComposerElement(t)) return true;
-  return false;
+  return inChat(t);
 }
 
 function isPostContext(t) {

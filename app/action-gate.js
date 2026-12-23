@@ -22,6 +22,7 @@ const {
   snapPoint,
   followPoint,
   findInPicture,
+  findText,
 } = require("./targets");
 
 const CONFIRM_POLL_MS = 45;
@@ -91,6 +92,10 @@ function createActionGate({
   reveal = async () => 0,
   // Shows the model an unnamed spot before the first click on it.
   closeup = async () => "",
+  // Returns why a click does something else than it seems to, or "".
+  guardClick = () => "",
+  // Holds back messages the user would not have written.
+  messages = null,
   // Looks again for a numbered shape that is only pixels.
   findShape = async () => null,
   readText = async () => [],
@@ -112,6 +117,8 @@ function createActionGate({
   getSupportsFreshUi = () => true,
 } = {}) {
   const terminalBuffer = new TerminalLineBuffer();
+  // A click without a place means the spot the pointer was just moved to.
+  let pointed = false;
 
   function terminalScope(ctx) {
     return normApp(ctx?.tree?.app || ctx?.activeApp || "");
@@ -212,8 +219,16 @@ function createActionGate({
           element = find();
         }
       }
+      if (!element && resolvedStep.match) {
+        const seen = findText(tree, resolvedStep.match, guessed ? step : null);
+        if (seen) {
+          resolvedStep.x = seen.x;
+          resolvedStep.y = seen.y;
+          how = "text";
+        }
+      }
       // Games, canvases and remote desktops only have pixels. Read those.
-      if (!element && rereads && resolvedStep.match) {
+      if (!element && !how && rereads && resolvedStep.match) {
         const seen = findInPicture(
           await readText(bounds).catch(() => []),
           resolvedStep.match,
@@ -454,7 +469,24 @@ function createActionGate({
         };
     }
 
-    const verdict = evaluateStep(pre.step, pre.ctx);
+    if (!localOnly) {
+      const message =
+        guardClick(pre.step, pre.ctx.element || pre.hit?.hit, pre.ctx.tree) ||
+        messages?.check(pre.step, pre.ctx.tree);
+      if (message) {
+        log("held-back", { action: pre.step.action });
+        return {
+          allowed: false,
+          by: "held",
+          message,
+          hit: pre.hit,
+          step: pre.step,
+        };
+      }
+    }
+
+    let verdict = evaluateStep(pre.step, pre.ctx);
+    if (messages) verdict = messages.describe(verdict, pre.ctx.tree);
     if (verdict.decision === "allow") {
       return {
         allowed: true,
@@ -646,6 +678,8 @@ function createActionGate({
 
   function afterStep(step, ctx) {
     if (!step) return;
+    messages?.done(step, ctx?.element || ctx?.hit?.hit);
+    if (step.action !== "wait") pointed = step.action === "move";
     if (step.action !== "type" && step.action !== "press") return;
     const isTerm = isTerminalTarget(ctx);
     terminalBuffer.apply(step, isTerm, terminalScope(ctx));
@@ -679,6 +713,20 @@ function createActionGate({
     for (let i = 0; i < list.length; i++) {
       const orig = list[i];
       if (!tokenValid()) throw Error("Cancelled");
+      if (
+        !localOnly &&
+        !pointed &&
+        ["click", "double_click", "right_click"].includes(orig.action) &&
+        [orig.x, orig.target, orig.match].every((v) => v == null)
+      ) {
+        notes.push(
+          formatStoppedBatchMessage(
+            `Did not ${orig.action}: it does not say where. Give match, target, or x and y.`,
+            list.slice(i + 1),
+          ),
+        );
+        return { stopped: true, stoppedBy: "missing", stoppedAt: i };
+      }
       let observed = null;
       if (shouldCheck(orig)) observed = await check();
       const gate = await gateStep(

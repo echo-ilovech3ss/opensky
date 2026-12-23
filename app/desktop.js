@@ -4,6 +4,7 @@ const path = require("node:path");
 const { execFile, spawn } = require("node:child_process");
 const { promisify } = require("node:util");
 const { idOf, pickByLabel, rowName } = require("./targets");
+const { aboutSite, inChat } = require("./sites");
 
 const exec = promisify(execFile);
 
@@ -557,7 +558,11 @@ function summarizeStep(s) {
     case "right_click":
       return s.target != null
         ? `${s.action}(#${s.target}${s.x != null ? ` @ ${s.x},${s.y}` : ""})`
-        : `${s.action}(${s.x ?? "?"},${s.y ?? "?"})`;
+        : s.match != null
+          ? `${s.action}(${JSON.stringify(String(s.match).slice(0, 48))})`
+          : `${s.action}(${s.x ?? "?"},${s.y ?? "?"})`;
+    case "scroll":
+      return `scroll(${s.dy < 0 ? "up" : "down"} ${Math.abs(s.dy || 0)})`;
     case "drag":
       return `drag(${s.x},${s.y}->${s.x2},${s.y2}${s.modifiers?.length ? ` +${s.modifiers.join("+")}` : ""})`;
     case "window":
@@ -702,6 +707,47 @@ function buildFrameMarks(tree, limit = 85) {
   return marks;
 }
 
+// What a scroll really did, from where the same things are now.
+function scrolledBy(before, after) {
+  const key = (t, x) => `${t}|${Math.round(x / 4)}`;
+  const places = (tree) => {
+    const at = new Map();
+    const add = (t, x, y) => {
+      if (!t) return;
+      const k = key(t, x);
+      at.set(k, at.has(k) ? null : y);
+    };
+    for (const e of tree?.elements || []) if (!e.offscreen) add(e.t, e.x, e.y);
+    for (const [t, x, y] of tree?.texts || []) add(t, x, y);
+    return at;
+  };
+  const old = places(before);
+  const moves = [];
+  let kept = 0;
+  let known = 0;
+  for (const [k, y] of places(after)) {
+    known++;
+    if (y == null || old.get(k) == null) continue;
+    kept++;
+    const d = old.get(k) - y;
+    if (Math.abs(d) > 3) moves.push(d);
+  }
+  if (moves.length) {
+    const ups = moves.filter((d) => d < 0).length;
+    return ups * 2 > moves.length ? "up" : "down";
+  }
+  // Nothing in common any more: it moved further than one screen.
+  return kept && kept >= known * 0.9 ? "none" : "";
+}
+function scrollNote(before, after, dy) {
+  if (!before || !after || before.window !== after.window) return "";
+  const went = scrolledBy(before, after);
+  const wanted = dy < 0 ? "up" : "down";
+  if (went === "none")
+    return `Nothing moved. Either this is the ${wanted === "up" ? "top" : "end"}, or the pointer is over a part that does not scroll. Give x,y in the middle of the list to scroll.`;
+  return went ? `The content scrolled ${went}` : "";
+}
+
 function formatUiContext(tree, history = [], drawn = "") {
   const lines = [];
   if (tree && (tree.app || tree.window)) {
@@ -822,7 +868,7 @@ function formatUiContext(tree, history = [], drawn = "") {
       .map((i) => ({ e: tree.elements[i], i }))
       .map(
         ({ e, i }) =>
-          `#${idOf(tree, i)} ${e.r} "${e.t}"${beside(e)} (${Math.round(e.x)},${Math.round(e.y)})${e.disabled ? " disabled" : ""}${e.occluded ? " covered by another window" : ""}`,
+          `#${idOf(tree, i)} ${e.r} "${e.t}"${beside(e)} (${Math.round(e.x)},${Math.round(e.y)})${e.disabled ? " disabled" : ""}${e.occluded ? " covered by another window" : ""}${e.does ? ` [${e.does}]` : ""}`,
       )
       .join("\n");
     lines.push(
@@ -840,11 +886,28 @@ function formatUiContext(tree, history = [], drawn = "") {
       lines.push(
         `${more} more elements are on screen but not listed. match:"<label>" searches all of them, so use it before scrolling or guessing.`,
       );
+    // A message is text, not a button, so it would not be in the list above.
+    if (tree.texts?.length && inChat(tree))
+      lines.push(
+        `Text in this chat, top to bottom (point at a message with its words as match, or with x,y): ${[
+          ...tree.texts,
+        ]
+          .filter(([t]) => String(t).trim().length > 1)
+          .sort((a, b) => a[2] - b[2])
+          .slice(-45)
+          .map(
+            ([t, x, y]) =>
+              `"${String(t).slice(0, 90)}" (${Math.round(x)},${Math.round(y)})`,
+          )
+          .join(" | ")}`,
+      );
     if (tree.partial)
       lines.push(
         "This window is too large to read completely. If a label is missing, zoom_inspect or search inside the app.",
       );
   }
+  const about = aboutSite(tree);
+  if (about) lines.push(about);
   if (drawn) lines.push(drawn);
   if (!lines.length) return "";
   return "[Desktop Context]\n" + lines.join("\n");
@@ -950,4 +1013,5 @@ module.exports = {
   summarizeStep,
   describeStep,
   formatUiContext,
+  scrollNote,
 };

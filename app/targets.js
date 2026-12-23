@@ -407,6 +407,22 @@ function pictureHas(lines, wanted) {
     )
   );
 }
+// Text that can't be pressed, like a message in a chat. People point at it too.
+function findText(tree, wanted, near = null) {
+  const query = plain(wanted);
+  if (query.replace(/ /g, "").length < 2) return null;
+  const all = (tree?.texts || []).map(([t, x, y]) => ({ t, x, y }));
+  const same = all.filter((e) => plain(e.t) === query);
+  const list = same.length
+    ? same
+    : query.length > 5
+      ? all.filter((e) => ` ${plain(e.t)} `.includes(` ${query} `))
+      : [];
+  if (list.length < 2) return list[0] || null;
+  if (!near || !Number.isFinite(near.x)) return null;
+  return [...list].sort((a, b) => away(a, near) - away(b, near))[0];
+}
+
 function findInPicture(lines, wanted, near = null) {
   const query = plain(wanted);
   if (query.replace(/ /g, "").length < 2) return null;
@@ -462,6 +478,7 @@ module.exports = {
   followPoint,
   snapPoint,
   findInPicture,
+  findText,
   pictureHas,
   plain,
   rank,

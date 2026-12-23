@@ -257,10 +257,16 @@ const tool = {
               description:
                 "Preferred over target: exact or partial visible label text (e.g. 'Everything I Hate About T3 Code', 'Message EC2', 'Submit message') for click, double_click, right_click, move, or scroll. Avoids off-by-one #id mistakes. Write the label in the language shown on screen. When several rows have the same button, add words from its row (e.g. 'Delete invoice.pdf'). This also finds rows further down the page, so use it instead of scrolling to look for them.",
             },
+            direction: {
+              type: "string",
+              enum: ["up", "down"],
+              description:
+                "Always give this for scroll. up shows what is above, down shows what is below.",
+            },
             dy: {
               type: "integer",
               description:
-                "Scroll amount in pixels, -3000 to 3000. Positive down.",
+                "Scroll distance in pixels, 100 to 3000. About 600 is most of a page.",
             },
             seconds: {
               type: "number",
@@ -661,8 +667,15 @@ function validate(steps) {
       !validAppName(s.app)
     )
       throw Error("Unsupported app");
-    if (a === "scroll" && (!Number.isInteger(s.dy) || Math.abs(s.dy) > 3000))
-      throw Error("Invalid scroll amount");
+    if (a === "scroll") {
+      if (s.direction != null && !["up", "down"].includes(s.direction))
+        throw Error("Scroll up or down");
+      // The word is what was meant. The sign is easily mixed up.
+      if (s.direction && (s.dy == null || Number.isInteger(s.dy)))
+        s.dy = (Math.abs(s.dy || 0) || 600) * (s.direction === "up" ? -1 : 1);
+      if (!Number.isInteger(s.dy) || Math.abs(s.dy) > 3000)
+        throw Error("Invalid scroll amount");
+    }
     if (
       s.repeat != null &&
       (a !== "press" ||

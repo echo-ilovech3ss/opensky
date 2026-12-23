@@ -8,6 +8,11 @@ const { pendingClick } = require("./closeup");
 const { google, router } = require("./gemini-wire");
 const { liveModels } = require("./providers");
 const {
+  askedLanguage,
+  savedLanguage,
+  languageRule,
+} = require("./reply-language");
+const {
   TaskLedger,
   isStopCommand,
   isPotentiallyIrreversible,
@@ -201,7 +206,9 @@ class Gemini {
         this.send(
           this.wire.setup(
             this.handle,
-            [mem, history, task].filter(Boolean).join("\n\n"),
+            [this.languageLine(), mem, history, task]
+              .filter(Boolean)
+              .join("\n\n"),
           ),
         );
       };
@@ -244,8 +251,15 @@ class Gemini {
           [401, 402, 403, 404].includes(res.statusCode),
         );
       });
-      ws.on("close", (code) => {
+      ws.on("close", (code, reason) => {
         if (!current()) return;
+        // Trying again does not help, and "disconnected" sends people looking
+        // for a problem with their internet.
+        if (/quota|billing|credits/i.test(String(reason || "")))
+          return fail(
+            "Google says this Gemini API key has used up its quota. Wait a little, or check the plan and billing in Google AI Studio.",
+            true,
+          );
         if (code === 1008 || code === 1007) {
           return fail(
             "Check your API key and access to " + this.model + ".",
@@ -436,13 +450,29 @@ class Gemini {
       this.recovering = false;
     }
   }
+  // "Speak in English" holds until something else is asked for.
+  noteLanguage(text) {
+    const language = askedLanguage(text);
+    if (!language || language === this.replyLanguage) return;
+    this.replyLanguage = language;
+    this.memory?.remember?.(
+      `Reply in ${language}.`,
+      "preference",
+      "reply_language",
+    );
+  }
+  languageLine() {
+    this.replyLanguage ??= savedLanguage(
+      this.memory?.facts?.find((f) => f.key === "reply_language")?.text,
+    );
+    return languageRule(this.replyLanguage);
+  }
   async readContext() {
-    if (!this.context) return "";
+    let seen = "";
     try {
-      return (await this.context()) || "";
-    } catch {
-      return "";
-    }
+      seen = (await this.context?.()) || "";
+    } catch {}
+    return [this.languageLine(), seen].filter(Boolean).join("\n");
   }
   working(turn = this.turn) {
     return !!turn && !!(turn.pending || turn.toolTurn || turn.rounds > 0);
@@ -468,6 +498,7 @@ class Gemini {
     return true;
   }
   queueSteering(text, source, turn) {
+    this.noteLanguage(text);
     if (!this.task.steer(text)) return;
     this.log?.("steer", { source, text: text.slice(0, 240) });
     this.status("Working…");
@@ -581,6 +612,7 @@ class Gemini {
     const turn = this.begin();
     if (this.stopIfRequested(text, "typed")) return;
     turn.request = text;
+    this.noteLanguage(text);
     await this.connect();
     if (this.turn !== turn) return;
     const ctx = await this.readContext();
@@ -698,6 +730,7 @@ class Gemini {
           turn.request = turn.request
             ? joinUtterance(turn.request, spoken)
             : spoken;
+          this.noteLanguage(turn.request);
           this.expect(turn, e.transcript);
         }
       }
@@ -1006,6 +1039,8 @@ class Gemini {
     if (this.memory) {
       if (op === "remember") {
         const res = this.memory.remember(args?.text, args?.tag, args?.key);
+        if (args?.key === "reply_language")
+          this.replyLanguage = savedLanguage(args.text);
         out = res.ok
           ? (res.saved === false
               ? "Only remembered until Opensky closes, because the memory file could not be written. Tell the user. "
@@ -1014,6 +1049,8 @@ class Gemini {
           : res.error || "Could not save memory.";
       } else if (op === "forget") {
         const res = this.memory.forget(args?.query);
+        if (!this.memory.facts?.some((f) => f.key === "reply_language"))
+          this.replyLanguage = "";
         out = res.ok
           ? res.removed || res.tasksRemoved || res.everything
             ? `Forgot ${res.removed} matching memor${res.removed === 1 ? "y" : "ies"}${res.texts?.length ? ": " + res.texts.join(" | ") : ""}.`

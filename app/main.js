@@ -67,6 +67,7 @@ const {
   startNativeMic,
   summarizeStep,
   formatUiContext,
+  scrollNote,
 } = require("./desktop");
 const Live = require("./realtime");
 const focuscode = require("./focuscode");
@@ -130,6 +131,8 @@ const {
 } = require("./input-guard");
 const { ConfirmManager } = require("./safeguards");
 const { createActionGate } = require("./action-gate");
+const { enrich, createGuard } = require("./sites");
+const { createMessageGuard } = require("./messages");
 const { TakeoverController, TAKEOVER_MESSAGE } = require("./takeover");
 const { language, translate } = require("./i18n");
 let locale = "en";
@@ -283,7 +286,19 @@ const winTree = (bounds, app) => readWinUiTree(physicalRect(bounds), app);
 const winHit = (bounds, point) =>
   hitTestWinUi(physicalRect(bounds), screen.dipToScreenPoint(point));
 let seenTrees = [];
+// What Gemini was asked, for the checks before a click or a message.
+const askedFor = () => {
+  const said = [
+    live?.turn?.request || live?.task?.goal,
+    ...(live?.task?.steering || []).map((s) => s.text),
+  ];
+  return said.filter(Boolean).slice(-3);
+};
+const guardClick = createGuard({ getRequest: () => askedFor().join(". ") });
+const messages = createMessageGuard({ getRequest: askedFor });
+let lastScroll = 0;
 function noteTree(tree) {
+  enrich(tree);
   lastUiTree = tree;
   lastUiTreeAt = Date.now();
   seenTrees = [...seenTrees.slice(-3), { tree, at: lastUiTreeAt }];
@@ -304,9 +319,25 @@ async function desktopContext() {
     if (tree) {
       noteTree(tree);
     }
+    // Lists follow a scroll with a delay.
+    if (
+      prev &&
+      lastScroll &&
+      !scrollNote(prev, lastUiTree, lastScroll).startsWith("The")
+    ) {
+      await delay(350);
+      const again = await winTree(primary().bounds);
+      if (again) noteTree(again);
+    }
     await findShapes();
   }
-  const diff = prev && lastUiTree ? formatStateDiff(prev, lastUiTree) : "";
+  const diff = [
+    prev && lastUiTree ? formatStateDiff(prev, lastUiTree) : "",
+    prev && lastScroll ? scrollNote(prev, lastUiTree, lastScroll) : "",
+  ]
+    .filter(Boolean)
+    .join("; ");
+  lastScroll = 0;
   const base = formatUiContext(lastUiTree, actionHistory, drawn.describe());
   if (diff && base) return `Observed change: ${diff}\n` + base;
   return base;
@@ -433,6 +464,8 @@ const actionGate = createActionGate({
         ? winTree(bounds)
         : Promise.resolve(null),
   getSeenTree: treeModelSaw,
+  guardClick,
+  messages,
   closeup: async (step, how) => {
     const region = closeups.before(step, how);
     if (!region) return "";
@@ -1134,6 +1167,7 @@ async function runAct(steps, localOnly = false) {
   if (!localOnly) {
     pendingZoomImage = null;
     beforeActionTree = lastUiTree;
+    lastScroll = 0;
   }
   const vCursor = useVirtualCursor();
   // Opensky's own pointer does the travelling. For the press itself it borrows
@@ -1579,6 +1613,7 @@ async function runAct(steps, localOnly = false) {
         }
         await delay(45);
       }
+      if (a === "scroll" && !localOnly) lastScroll = s.dy;
       if (a === "scroll") {
         // Scroll directly where the pointer already is (sidebars, lists, editors,
         // split panes) unless Gemini passed an explicit x,y or target.
