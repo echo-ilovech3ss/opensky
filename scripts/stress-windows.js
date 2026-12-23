@@ -64,6 +64,8 @@ app
       }
       win.show();
     } else win.showInactive();
+    // The option alone leaves the window behind a full-screen app.
+    win.setAlwaysOnTop(true, "screen-saver");
     await sleep(900);
 
     const js = (code) => win.webContents.executeJavaScript(code);
@@ -141,7 +143,7 @@ app
         else if (!done) {
           // Never touch another window.
           if (out.hit && out.hit.app !== "electron") {
-            userActive = true;
+            userActive = out.hit.app;
             return;
           }
           if (posted) driver.bgClick(at, "left", 1);
@@ -301,7 +303,7 @@ app
       );
     times.sort((a, b) => a - b);
     console.log(
-      `${all.reduce((n, r) => n + r.right, 0)} right of ${times.length}. Look, check and click: ${Math.round(times[times.length >> 1])} ms typical, ${Math.round(times[Math.floor(times.length * 0.95)])} ms slowest 5%.${userActive ? " Stopped early: another window came to the front." : ""}`,
+      `${all.reduce((n, r) => n + r.right, 0)} right of ${times.length}. Look, check and click: ${Math.round(times[times.length >> 1])} ms typical, ${Math.round(times[Math.floor(times.length * 0.95)])} ms slowest 5%.${userActive ? ` Stopped early: ${userActive} was in front of the test window.` : ""}`,
     );
     ui.closeWinUi();
     const code = all.some((r) => r.wrong) ? 1 : 0;

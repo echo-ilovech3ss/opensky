@@ -94,6 +94,7 @@ app
     // The window tasks need no clicks, so they leave the user's focus alone.
     if (only?.startsWith("windows")) win.showInactive();
     else win.show();
+    win.setAlwaysOnTop(true, "screen-saver");
     await sleep(900);
     const js = (code) => win.webContents.executeJavaScript(code);
     const bounds = win.getContentBounds();

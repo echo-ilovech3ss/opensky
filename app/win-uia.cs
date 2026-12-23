@@ -370,7 +370,8 @@ public static class SkyUia {
     if (target != "") win = Find(all, target, false);
     if (win == null) {
       IntPtr front = hwnd != IntPtr.Zero ? hwnd : GetForegroundWindow();
-      foreach (Win w in all) if (w.H == front && !IsTray(w)) win = w;
+      // An overlay that lets clicks through can hold focus too. Nobody works in it.
+      foreach (Win w in all) if (w.H == front && !IsTray(w) && (!w.ClickThrough || hwnd != IntPtr.Zero)) win = w;
       // Our own bar can hold focus. The user means the window behind it.
       if (win == null) foreach (Win w in all) if (win == null && !w.Min && !w.Tool && !w.ClickThrough && w.Title != "" && !IsShell(w)) win = w;
     }
