@@ -8,7 +8,7 @@ function flowerPath(size, time = 0, energy = 0) {
   const middle = size / 2;
   const turn = -0.12 + Math.sin(time * 0.5) * 0.16;
   const circles = Array.from({ length: lobes }, (_, i) => {
-    const sway = Math.sin(time * 1.7 + i * 2.1) * (0.012 + energy * 0.035);
+    const sway = Math.sin(time * 1.7 + i * 2.1) * (0.009 + energy * 0.018);
     const angle = turn + (i * Math.PI * 2) / lobes - Math.PI / 2;
     const away = size * (0.248 + sway + energy * 0.012);
     return {

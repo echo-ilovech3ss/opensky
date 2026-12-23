@@ -211,8 +211,13 @@ const tool = {
   description: `Perform 1–${maxSteps} ordered actions per call, including waits, drags, window tiling, ui_tree, zoom_inspect (sharp closeup with 0–1000 coordinate rulers), and rich screen drawings/HUD widgets. Use theme with color and/or bg to change your on-screen text for the session, or text:'reset' to restore it. Coordinates and dimensions use 0 to 1000 on each axis. Inspect the new screen before the next batch.`,
   parameters: {
     type: "object",
-    required: ["steps"],
+    required: ["title", "steps"],
     properties: {
+      title: {
+        type: "string",
+        description:
+          "Name of the whole task in 2–4 words, like 'Compare flight prices' or 'Set up Docker'. Shown to the user while you work. Name the goal, never the current step, and keep it the same until the task changes.",
+      },
       steps: {
         type: "array",
         minItems: 1,
@@ -259,7 +264,13 @@ const tool = {
             },
             seconds: {
               type: "number",
-              description: "Recording length, 1–15 seconds",
+              description:
+                "Recording length, 1–15 seconds. For wait, up to 60 seconds.",
+            },
+            until: {
+              type: "string",
+              description:
+                "For wait: stop waiting as soon as this text is on screen, such as 'Build succeeded'.",
             },
             cwd: {
               type: "string",
@@ -672,6 +683,15 @@ function validate(steps) {
       (!Number.isInteger(s.seconds) || s.seconds < 1 || s.seconds > 15)
     )
       throw Error("Record 1–15 seconds");
+    if (a === "wait") {
+      if (s.seconds != null && !Number.isFinite(s.seconds))
+        throw Error("Invalid duration");
+      if (
+        s.until != null &&
+        (typeof s.until !== "string" || !s.until.trim() || s.until.length > 200)
+      )
+        throw Error("Invalid text");
+    }
     if (
       s.match != null &&
       (typeof s.match !== "string" || !s.match.trim() || s.match.length > 200)

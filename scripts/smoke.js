@@ -39,8 +39,12 @@ require("../app/codex").Server = class {
 // Gate the connection so compact voice mode can be checked before it is ready.
 // No provider request, desktop capture or native microphone is needed.
 let finishVoiceConnection;
+let session;
 require("../app/gemini").Gemini = class {
   rate = 16000;
+  constructor(key, callbacks) {
+    session = callbacks;
+  }
   voiceReady() {
     return new Promise((resolve) => (finishVoiceConnection = resolve));
   }
@@ -563,27 +567,31 @@ app
       const assertCompact = async (phase) => {
         const bounds = bar.getBounds();
         const area = screen.getPrimaryDisplay().workArea;
+        // Small, so clicks beside the flower reach the app underneath.
         assert(
-          bounds.width === 390 && bounds.height === 124,
+          bounds.width <= 200 && bounds.height <= 100,
           phase + JSON.stringify(bounds),
         );
-        assert.equal(bounds.x, Math.round(area.x + (area.width - 390) / 2));
-        assert.equal(bounds.y, area.y + 8);
+        assert(
+          Math.abs(bounds.x + bounds.width / 2 - area.x - area.width / 2) <= 1,
+        );
+        assert.equal(bounds.y, area.y + 4);
         assert.equal(bar.isResizable(), false);
         assert(
           await run(
-            '["response","gear","identity"].every(id=>getComputedStyle($(id)).display==="none")',
+            '["response","gear","identity"].every(id=>!$(id).offsetHeight)',
           ),
         );
         assert(
           await run(
-            'getComputedStyle($("voiceBloom")).display!=="none" && !$("voiceCaption").hidden',
+            '$("voiceBloom").offsetHeight>0 && $("voiceCaption").offsetWidth>0',
           ),
         );
+        // Stop is on screen with nothing in front of it.
         assert(
-          await run(
-            '$("go").getBoundingClientRect().right<=innerWidth && $("go").getBoundingClientRect().bottom<=innerHeight',
-          ),
+          await run(`(()=>{const b=$("taskStop").getBoundingClientRect();
+            return b.left>=0 && b.right<=innerWidth && b.bottom<=innerHeight &&
+              document.elementFromPoint(b.x+b.width/2,b.y+b.height/2).closest("#taskStop")===$("taskStop")})()`),
         );
         logTiming("Compact voice " + phase, bounds);
       };
@@ -595,6 +603,51 @@ app
       await run("window.pendingVoice");
       await check('voice && $("answer").textContent==="Listening…"');
       await assertCompact("listening");
+      // The task's name, a dropped connection, a note that waits for an answer
+      // and a long wait that ends when the user speaks.
+      session.setTitle("Resume AWS project");
+      await check('$("voiceCaption").textContent==="Resume AWS project"');
+      session.status("Reconnecting…");
+      await check(
+        '$("voiceCaption").textContent==="Reconnecting…" && $("voiceBloom").classList.contains("resting")',
+      );
+      session.status("Working…");
+      await check(
+        '$("voiceCaption").textContent==="Resume AWS project" && $("voiceCaption").classList.contains("shimmer")',
+      );
+      const note = () =>
+        overlay.webContents.executeJavaScript(
+          `(()=>{const n=document.getElementById("sky-caption");
+            return n.classList.contains("visible")?n.innerText.trim():""})()`,
+        );
+      await session.act([
+        { action: "say", text: "Press Enter in the terminal." },
+      ]);
+      await wait(700);
+      assert.equal(await note(), "Press Enter in the terminal.");
+      const waited = performance.now();
+      const long = session.act([{ action: "wait", seconds: 30 }]);
+      await wait(300);
+      session.wake();
+      assert.match(String(await long), /user said something/);
+      assert(performance.now() - waited < 3000);
+      if (process.platform === "win32")
+        assert.match(
+          String(
+            await session.act([
+              { action: "wait", seconds: 2, until: "zxqv never here 8841" },
+            ]),
+          ),
+          /was not on screen after 2 s/,
+        );
+      assert.equal(await note(), "Press Enter in the terminal.");
+      assert(overlay.isVisible());
+      session.status("Thinking…");
+      await wait(200);
+      assert.equal(await note(), "");
+      session.setTitle("Test");
+      session.done("Listening…");
+      await check('!$("voiceCaption").classList.contains("shimmer")');
       let resizeCount = 0;
       const resized = () => resizeCount++;
       ipcMain.on("resize", resized);
@@ -611,7 +664,20 @@ app
       } finally {
         ipcMain.removeListener("resize", resized);
       }
-      await run('$("stop").click()');
+      // The flower unfolds into the bar and back around the same middle.
+      await run("unfold(true)");
+      await check('$("prompt").offsetWidth>0 && !$("voiceBloom").offsetWidth');
+      await wait(100);
+      const wide = bar.getBounds();
+      const middle = screen.getPrimaryDisplay().workArea;
+      assert(wide.width >= 260 && wide.width <= 300, JSON.stringify(wide));
+      assert(
+        Math.abs(wide.x + wide.width / 2 - middle.x - middle.width / 2) <= 1,
+      );
+      await run('$("fold").click()');
+      await wait(100);
+      await assertCompact("folded");
+      await run('$("taskStop").click()');
       await check('!voice && !document.body.classList.contains("compact")');
       assert.equal(bar.getBounds().width, 480);
       assert.equal(

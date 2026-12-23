@@ -19,8 +19,16 @@ let voice = false,
   sessionState = "idle",
   confirming = null,
   confirmTick = null,
-  liveCaption = "",
+  // What Opensky is working on, in a few words. It stays until the next task.
+  taskTitle = "",
+  // A passing state that replaces the title, such as "Reconnecting…".
+  linkText = "",
+  hintText = "",
+  hintTimer = null,
   livePhase = "idle",
+  starting = false,
+  // Whether the flower is unfolded into the bar you can type in.
+  unfolded = false,
   stream,
   context,
   recorder,
@@ -29,20 +37,29 @@ let voice = false,
   version = 0;
 const video = document.createElement("video");
 video.muted = true;
-let lastCompactH = 124;
-new ResizeObserver(() => {
+// The window covers only what is drawn, so clicks beside the flower reach the
+// app underneath.
+const parts = ["voiceBloom", "task", "hint", "confirm"].map($);
+parts.push(document.querySelector("main"));
+let lastSize = "";
+function fit() {
+  const seen = parts.filter((el) => el.offsetHeight);
+  if (!seen.length) return;
+  const bottom = Math.max(...seen.map((el) => el.offsetTop + el.offsetHeight));
   if (!document.body.classList.contains("compact")) {
-    sky.send("resize", document.querySelector("main").offsetHeight + 32);
+    lastSize = "";
+    sky.send("resize", bottom + 22);
     return;
   }
-  const mainH = document.querySelector("main").offsetHeight;
-  const bloomH = $("voiceBloom")?.offsetHeight || 52;
-  const nextH = Math.max(124, Math.min(360, Math.ceil(mainH + bloomH + 14)));
-  if (Math.abs(nextH - lastCompactH) >= 4) {
-    lastCompactH = nextH;
-    sky.send("compactHeight", nextH);
-  }
-}).observe(document.querySelector("main"));
+  // Steps of 12 keep the window still while a title changes by a letter.
+  const wide = Math.max(...seen.map((el) => el.offsetWidth)) + 36;
+  const size = [Math.ceil(wide / 12) * 12, bottom + 16];
+  if (String(size) === lastSize) return;
+  lastSize = String(size);
+  sky.send("compactSize", ...size);
+}
+const watcher = new ResizeObserver(fit);
+for (const el of parts) watcher.observe(el);
 const stateText = {
   paused: "Paused · You have control",
   confirming: "Waiting for you",
@@ -51,6 +68,7 @@ function closeConfirm() {
   confirming = null;
   clearInterval(confirmTick);
   $("confirm").hidden = true;
+  refresh();
 }
 function answerConfirm(choice) {
   if (!confirming) return;
@@ -82,17 +100,14 @@ function showConfirm(request) {
     if (confirming === request) $("confirmAllow").disabled = false;
   }, 500);
   $("confirm").hidden = false;
+  refresh();
 }
 $("confirmCancel").onclick = () => answerConfirm("cancel");
 $("confirmAllow").onclick = () => answerConfirm("allow");
-// New status text fades in smoothly without layout or clip-path flicker.
+// New text fades in without layout or clip-path flicker.
 function setCaption(node, text) {
-  const grew = !!node.textContent && text.startsWith(node.textContent);
   node.textContent = text;
-  // Long text keeps its end in view, where the newest words are.
-  node.scrollTop = node.scrollHeight;
-  node.classList.toggle("clipped", node.scrollHeight > node.clientHeight + 2);
-  if (grew || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
   node.animate([{ opacity: 0.25 }, { opacity: 1 }], {
     duration: 180,
     easing: "ease-out",
@@ -124,7 +139,8 @@ function refresh() {
       ? tr("End voice")
       : tr("Start voice");
   $("go").setAttribute("aria-label", $("go").title);
-  $("stop").hidden = !busy && !voice && sessionState === "idle";
+  const running = busy || voice || sessionState !== "idle";
+  $("stop").hidden = !running;
   document.body.dataset.state = sessionState;
   $("state").textContent = stateText[sessionState]
     ? tr(stateText[sessionState])
@@ -137,6 +153,8 @@ function refresh() {
         : "";
   $("identity").classList.toggle("listening", voice);
   const isCompact = (compact || voice) && $("settings").hidden;
+  if (!isCompact) unfolded = false;
+  const open = isCompact && (unfolded || text);
   const wasCompact = document.body.classList.contains("compact");
   if (isCompact && !wasCompact) {
     if (!text && document.activeElement === input) input.blur();
@@ -145,42 +163,55 @@ function refresh() {
       .getAnimations()
       .forEach((a) => a.cancel());
   }
-  input.placeholder = isCompact ? tr("Talk or type") : idlePrompt;
+  input.placeholder = isCompact
+    ? tr(starting ? "Starting voice…" : "Talk or type")
+    : idlePrompt;
   document.body.classList.toggle("compact", isCompact);
+  document.body.classList.toggle("unfolded", open);
+  document.body.classList.toggle("starting", starting);
+  $("fold").hidden = !open;
   document.body.classList.toggle("draft", text);
   document.body.classList.toggle("active", !$("stop").hidden);
+  const held = sessionState === "paused" || sessionState === "confirming";
   const vc = $("voiceCaption");
-  if (vc) {
-    vc.hidden = !isCompact;
-    const caption =
-      (stateText[sessionState] && tr(stateText[sessionState])) ||
-      liveCaption ||
-      (voice
-        ? livePhase === "speaking"
-          ? tr("Speaking…")
-          : livePhase === "working"
-            ? tr("Working…")
-            : tr("Listening…")
-        : busy
-          ? tr("Working…")
-          : tr("Starting…"));
-    const shown = liveCaption ? caption : caption.replace(/…$/, "");
-    if (shown !== vc.textContent) setCaption(vc, shown);
-    // The status glimmers while Opensky works without anything to say yet.
-    vc.classList.toggle(
-      "shimmer",
-      sessionState !== "paused" &&
-        sessionState !== "confirming" &&
-        livePhase !== "speaking" &&
-        (busy || livePhase === "working" || sessionState === "thinking"),
-    );
-  }
+  // The pill names the task, never the single steps.
+  const caption =
+    linkText ||
+    taskTitle ||
+    (starting
+      ? tr("Starting…")
+      : busy
+        ? wording?.working || tr("Working")
+        : wording?.listening || tr("Listening"));
+  if (caption !== vc.textContent) setCaption(vc, caption);
+  vc.classList.toggle("shimmer", isCompact && !held && (busy || !!linkText));
+  $("task").hidden = isCompact
+    ? open && !taskTitle && !linkText
+    : !taskTitle || !$("settings").hidden || !$("response").hidden;
+  $("taskStop").hidden = !isCompact || open;
+  const hint =
+    sessionState === "paused"
+      ? tr(stateText.paused)
+      : confirming
+        ? ""
+        : hintText;
+  $("hint").textContent = hint;
+  $("hint").hidden = !isCompact || !hint;
   const bloom = $("voiceBloom");
-  if (bloom) {
-    bloom.classList.toggle("speaking", livePhase === "speaking");
-    bloom.classList.toggle("working", livePhase === "working" || busy);
-    bloom.classList.toggle("error", livePhase === "error");
-  }
+  bloom.classList.toggle("speaking", livePhase === "speaking");
+  bloom.classList.toggle("working", busy);
+  bloom.classList.toggle("resting", !!linkText || starting);
+  bloom.classList.toggle("error", livePhase === "error");
+}
+function hint(text) {
+  clearTimeout(hintTimer);
+  hintText = text || "";
+  if (hintText)
+    hintTimer = setTimeout(() => {
+      hintText = "";
+      refresh();
+    }, 4000);
+  refresh();
 }
 function status(text) {
   $("response").hidden = !text;
@@ -280,14 +311,21 @@ function reset() {
   voice = busy = compact = false;
   sessionState = "idle";
   closeConfirm();
-  liveCaption = "";
+  linkText = "";
+  hintText = "";
+  starting = false;
   livePhase = "idle";
-  lastCompactH = 124;
   refresh();
 }
 async function startVoice(automatic) {
   const v = version;
-  const session = await sky.invoke("voice", automatic);
+  starting = true;
+  let session;
+  try {
+    session = await sky.invoke("voice", automatic);
+  } finally {
+    if (v === version) starting = false;
+  }
   if (v !== version || !session) return;
   voice = true;
   refresh();
@@ -327,7 +365,10 @@ async function startVoice(automatic) {
   if (v !== version) return;
   const processor = new AudioWorkletNode(context, "pcm");
   processor.port.onmessage = (e) => {
-    if (voice && v === version) sky.send("audio", e.data);
+    if (voice && v === version) {
+      sky.send("audio", e.data);
+      hear(e.data);
+    }
   };
   context
     .createMediaStreamSource(stream)
@@ -335,6 +376,23 @@ async function startVoice(automatic) {
     .connect(context.destination);
   await context.resume();
   if (v === version && session.capture) await capture();
+}
+// The four bars beside "Talk or type" rise with your voice.
+const bars = document.querySelectorAll(".waves i");
+let heard = 0;
+let heardFrames = 0;
+function hear(buffer) {
+  if (!document.body.classList.contains("unfolded")) return;
+  const samples = new Int16Array(buffer);
+  let sum = 0;
+  for (const s of samples) sum += s * s;
+  const level = Math.min(1, Math.sqrt(sum / (samples.length || 1)) / 5000);
+  heard += (level - heard) * (level > heard ? 0.6 : 0.2);
+  if (++heardFrames % 3) return;
+  bars.forEach((bar, i) => {
+    const lift = heard * (0.7 + 0.3 * Math.sin(heardFrames * 0.7 + i * 1.9));
+    bar.style.transform = `scaleY(${(0.2 + 0.8 * lift).toFixed(2)})`;
+  });
 }
 $("command").onsubmit = async (e) => {
   e.preventDefault();
@@ -366,11 +424,40 @@ async function beginVoice(automatic = false) {
     setTimeout(() => fail(e), 60);
   }
 }
-$("stop").onclick = () => sky.send("stop");
+$("stop").onclick = $("taskStop").onclick = () => sky.send("stop");
+function unfold(open) {
+  unfolded = open;
+  if (!open) input.value = "";
+  refresh();
+  if (open) input.focus();
+  else sky.send("fold");
+}
+$("fold").onclick = () => unfold(false);
+// A click unfolds the flower into the bar, and a drag moves it.
+$("voiceBloom").onpointerdown = (e) => {
+  if (e.button) return;
+  const from = { x: e.screenX, y: e.screenY };
+  let moved = false;
+  $("voiceBloom").setPointerCapture(e.pointerId);
+  $("voiceBloom").onpointermove = (m) => {
+    const dx = m.screenX - from.x;
+    const dy = m.screenY - from.y;
+    if (!moved && Math.hypot(dx, dy) < 5) return;
+    if (!moved) sky.send("drag", "start");
+    moved = true;
+    sky.send("drag", dx, dy);
+  };
+  $("voiceBloom").onpointerup = $("voiceBloom").onpointercancel = (up) => {
+    $("voiceBloom").onpointermove = $("voiceBloom").onpointerup = null;
+    $("voiceBloom").onpointercancel = null;
+    if (!moved && up.type === "pointerup") unfold(true);
+  };
+};
 document.onkeydown = (e) => {
   if (e.isComposing) return;
   if (e.key === "Escape") {
     if (!$("settings").hidden) $("back").click();
+    else if (unfolded) unfold(false);
     // On Windows, Escape in this text box never counts toward stopping.
     else if (
       prefs?.platform !== "win32" ||
@@ -550,14 +637,19 @@ sky.on("ui", async (name, data) => {
       refresh();
       break;
     case "caption":
-      if (!data || data.phase === "clear" || !data.text) {
-        liveCaption = "";
-        livePhase = voice ? "listening" : "idle";
-      } else {
-        liveCaption = data.text;
-        livePhase = data.phase || "working";
-      }
+      livePhase = data?.phase || (voice ? "listening" : "idle");
       refresh();
+      break;
+    case "title":
+      taskTitle = data || "";
+      refresh();
+      break;
+    case "link":
+      linkText = data || "";
+      refresh();
+      break;
+    case "hint":
+      hint(data);
       break;
     case "setup":
       input.value = data;
@@ -571,6 +663,7 @@ sky.on("ui", async (name, data) => {
       displayModel(prefs.provider, data);
       break;
     case "focus":
+      if (document.body.classList.contains("compact")) unfold(true);
       input.focus();
       break;
     case "status":

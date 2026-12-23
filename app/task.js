@@ -87,6 +87,23 @@ function describeStep(step) {
   }
 }
 
+// "How far are we?" in the middle of a task wants an answer, not a new plan.
+const questionStart =
+  /^(?:(?:hey|ok(?:ay)?|so|and|wait|opensky|skydive)[, ]+)*(?:what|why|how|where|when|which|who|is|are|am|do|does|did|have|has|tell me|explain|give me (?:a|an) (?:update|report|status)|update me|walk me through|status)\b/i;
+const isQuestion = (text) =>
+  /[?？؟]/.test(text) || questionStart.test(cleanText(text));
+
+// The model names the task for the bar. Keep it to one short line.
+function cleanTitle(value) {
+  const text = cleanText(value, 200)
+    .replace(/^["'“”‘’`*#\s]+|["'“”‘’`*.…!\s]+$/g, "")
+    .trim();
+  if (text.length <= 34) return text;
+  const cut = text.slice(0, 35);
+  const space = cut.lastIndexOf(" ");
+  return (space > 12 ? cut.slice(0, space) : cut.slice(0, 34)) + "…";
+}
+
 const irreversibleLabelRegex =
   /\b(?:send|delete|remove|erase|trash|empty(?:\s+(?:the\s+)?)?(?:recycle\s+bin|trash)|buy|purchase|checkout|place\s+order|pay|submit|confirm|unsubscribe|revoke|discard|format|wipe|factory\s+reset|post|publish|tweet|transfer)\b/i;
 
@@ -220,4 +237,6 @@ module.exports = {
   isPotentiallyIrreversible,
   joinUtterance,
   describeStep,
+  cleanTitle,
+  isQuestion,
 };

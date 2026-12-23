@@ -29,6 +29,7 @@ function clearAllMarks({ id, ephemeral } = {}) {
     removeKey(id);
     return;
   }
+  if (!ephemeral) hideCaption(document.getElementById("sky-caption"));
   for (const [key, rec] of items.entries()) {
     if (ephemeral && rec.persist) continue;
     removeKey(key);
@@ -328,9 +329,20 @@ sky.on("theme", ({ color = "", bg = "" } = {}) => {
 });
 
 // Long enough to read, without leaving a short update on screen.
-function captionTime(text, phase) {
-  const reading = 2500 + text.length * 65;
-  return Math.max(phase === "working" ? 8000 : 4000, Math.min(20000, reading));
+const captionTime = (text) =>
+  Math.max(4000, Math.min(20000, 2500 + text.length * 65));
+// A note sits at the lower left, or beside whatever it is about.
+function placeCaption(el, { x, y }) {
+  const near = Number.isFinite(x) && Number.isFinite(y);
+  // Fixed to its full size, so nothing shifts while the words type in.
+  el.style.width = "";
+  el.style.width = el.offsetWidth + 1 + "px";
+  const left = near ? (x * innerWidth) / 1000 : innerWidth * 0.056;
+  const top = near ? (y * innerHeight) / 1000 : Infinity;
+  const fits = (v, size, room, low) => Math.max(low, Math.min(v, room - size));
+  el.style.left = fits(left, el.offsetWidth, innerWidth - 12, 12) + "px";
+  el.style.top =
+    fits(top, el.offsetHeight, innerHeight * (near ? 0.98 : 0.925), 12) + "px";
 }
 let captionTimer = null;
 let captionStop = null;
@@ -352,6 +364,10 @@ sky.on("caption", (msg) => {
       captionFull && text.startsWith(shown.join("")) ? shown.length : 0;
     captionFull = text;
     captionStop?.(true);
+    // Measure with all the words, so the box doesn't move while it types.
+    node.textContent = text;
+    placeCaption(el, msg);
+    if (from) node.textContent = text.slice(0, shown.join("").length);
     el.classList.remove("done");
     captionStop = typeText(node, text, {
       from,
@@ -362,10 +378,8 @@ sky.on("caption", (msg) => {
     });
   }
   el.classList.add("visible");
-  captionTimer = setTimeout(
-    () => hideCaption(el),
-    captionTime(text, msg.phase),
-  );
+  if (msg.phase !== "note")
+    captionTimer = setTimeout(() => hideCaption(el), captionTime(text));
 });
 
 let aiCursorTimer = null;

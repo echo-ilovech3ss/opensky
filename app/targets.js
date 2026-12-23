@@ -393,6 +393,20 @@ function followPoint(before, now, point) {
 
 // Finds words that are only pixels. lines hold [word, left, top, width, height].
 // Returns one point, or null when nothing or more than one place matches.
+// Whether the words are anywhere in the picture, however often.
+function pictureHas(lines, wanted) {
+  const tight = (text) => plain(text).replace(/ /g, "");
+  const query = tight(wanted);
+  return (
+    !!query &&
+    (lines || []).some((line) =>
+      line
+        .map(([text]) => tight(text))
+        .join("")
+        .includes(query),
+    )
+  );
+}
 function findInPicture(lines, wanted, near = null) {
   const query = plain(wanted);
   if (query.replace(/ /g, "").length < 2) return null;
@@ -448,6 +462,7 @@ module.exports = {
   followPoint,
   snapPoint,
   findInPicture,
+  pictureHas,
   plain,
   rank,
   StableIds,

@@ -12,6 +12,8 @@ const {
   isStopCommand,
   isPotentiallyIrreversible,
   joinUtterance,
+  cleanTitle,
+  isQuestion,
 } = require("./task");
 
 const jpeg = "data:image/jpeg;base64,";
@@ -19,6 +21,11 @@ const jpeg = "data:image/jpeg;base64,";
 const FRAME_INTERVAL = 1000;
 // Poll locally faster while idle so screen changes are sent as soon as the cap allows.
 const POLL_INTERVAL = 250;
+// A task can run for hours, so a dropped network gets about five minutes.
+const RECONNECT_WAITS = [300, 800, 1500, 3000, 5000, 8000, 12000];
+const MAX_RECONNECTS = 28;
+// Long tasks need hundreds of steps. This only ends a runaway one.
+const MAX_ROUNDS = 400;
 
 // One capture at a time. Skip unchanged background frames.
 // Skips "ok" and "scroll down", but keeps short requests in scripts that say
@@ -176,11 +183,11 @@ class Gemini {
         handshakeTimeout: 10000,
       }));
       const current = () => !this.closed && ws === this.ws;
-      const fail = (message) => {
+      const fail = (message, refused = false) => {
         if (!current()) return;
         if (this.ready) this.fail(message);
         else {
-          reject(Error(message));
+          reject(Object.assign(Error(message), { refused }));
           this.disconnect();
         }
       };
@@ -234,14 +241,18 @@ class Gemini {
             503: "Gemini Live is temporarily unavailable. Try again shortly.",
           }[res.statusCode] ||
             "Gemini Live refused the connection (" + res.statusCode + ").",
+          [401, 402, 403, 404].includes(res.statusCode),
         );
       });
       ws.on("close", (code) => {
         if (!current()) return;
         if (code === 1008 || code === 1007) {
-          return fail("Check your API key and access to " + this.model + ".");
+          return fail(
+            "Check your API key and access to " + this.model + ".",
+            true,
+          );
         }
-        if (this.ready && this.streaming && this.reconnects < 3) {
+        if (this.ready && this.streaming && this.reconnects < MAX_RECONNECTS) {
           this.recover(
             "Gemini Live disconnected. Start again to reconnect.",
             this.turn,
@@ -367,13 +378,13 @@ class Gemini {
   }
   async recover(fallbackMessage, staleTurn = null) {
     if (this.closed || this.recovering) return;
-    if (this.reconnects >= 3) {
+    if (this.reconnects >= MAX_RECONNECTS) {
       this.fail(fallbackMessage);
       return;
     }
     this.recovering = true;
     this.reconnects += 1;
-    const waitMs = [300, 800, 1500][this.reconnects - 1] || 1500;
+    const waitMs = RECONNECT_WAITS[this.reconnects - 1] ?? 12000;
     const savedGoal = staleTurn?.goal || this.task?.goal || "";
     const hadPending = !!staleTurn && this.working(staleTurn);
     try {
@@ -409,11 +420,12 @@ class Gemini {
         }
         this.deadline(nextTurn);
       } else {
-        this.status("Listening…");
+        this.done("Listening…");
       }
-    } catch {
+    } catch (e) {
       if (!this.closed) {
-        if (this.reconnects < 3) {
+        if (e?.refused) return this.fail(e.message);
+        if (this.reconnects < MAX_RECONNECTS) {
           this.recovering = false;
           this.recover(fallbackMessage, staleTurn);
           return;
@@ -462,6 +474,8 @@ class Gemini {
     // A user-requested repeat is intentional. Clear only the duplicate guard.
     turn.previous = null;
     turn.skipped = false;
+    // What the user says is worth more than the rest of a long wait.
+    this.wake?.();
     this.deliverSteering(turn).catch((e) => this.fail(e.message));
   }
   captureSteering(chunk, turn, e) {
@@ -518,6 +532,7 @@ class Gemini {
         for (const message of this.wire.text(note)) this.send(message);
       }
       this.task.markSteeringDelivered(ids);
+      this.awaitAnswer(turn, entries);
       sent = true;
       this.arm();
       this.deadline(turn);
@@ -533,6 +548,34 @@ class Gemini {
         this.deliverSteering(turn).catch((e) => this.fail(e.message));
       }
     }
+  }
+  // The user just said something, so the model may talk back while it works.
+  awaitAnswer(turn, entries) {
+    turn.answering = true;
+    const asked = entries.some((e) => isQuestion(e.text));
+    turn.nudged = !asked;
+    // A new instruction can turn it into another task. A question can't.
+    if (!asked) turn.titled = false;
+    turn.answered = "";
+  }
+  // Answering a question ends the model's turn. The task it interrupted may
+  // still be open, so hand it back once.
+  async carryOn(turn) {
+    this.log?.("carry-on", turn.reply.slice(0, 120));
+    turn.nudged = true;
+    turn.answering = false;
+    turn.answered = turn.reply.trim();
+    turn.answeredAt = turn.rounds;
+    turn.reply = "";
+    turn.audio = [];
+    turn.previewed = false;
+    this.deadline(turn);
+    const data = await this.screen.update(this.direct);
+    if (this.closed || this.turn !== turn || turn.pending) return;
+    const note =
+      "[The user heard your answer. If the task below still has steps left and you are not waiting for the user, continue it now by calling desktop, without speaking. Otherwise reply only: Done.]\n\n" +
+      this.task.context();
+    for (const message of this.wire.text(note, data)) this.send(message);
   }
   async ask(text) {
     const turn = this.begin();
@@ -667,7 +710,7 @@ class Gemini {
     if (e.audio?.length) {
       // Hold speech while a task is being worked on. Anything said between
       // tool calls is discarded in execute(); only a final answer is played.
-      if (working || e.calls?.length) {
+      if ((working && !turn.answering && !turn.talking) || e.calls?.length) {
         if (!turn.audio) turn.audio = [];
         turn.audio.push(...e.audio);
       } else {
@@ -678,7 +721,7 @@ class Gemini {
     }
     if (e.delta) {
       turn.reply += e.delta;
-      if (!working && !e.calls?.length) {
+      if ((!working || turn.answering || turn.talking) && !e.calls?.length) {
         this.status(turn.reply);
         // Audio playback can outlast the transcript by more than a second.
         if (!turn.previewed && !turn.rounds && turn.reply.trim()) {
@@ -694,6 +737,14 @@ class Gemini {
       // generating a follow-up. The router folds the calls into response.done.
       if (turn.toolTurn) {
         turn.toolTurn = false;
+        // Words around a tool call come again with the real answer. Keep them
+        // only in case nothing else is said.
+        turn.aside = turn.talking
+          ? null
+          : { audio: turn.audio, reply: turn.reply };
+        turn.talking = false;
+        turn.audio = [];
+        turn.reply = "";
         return;
       }
       if (turn.pending) return;
@@ -708,6 +759,23 @@ class Gemini {
         await this.deliverSteering(turn);
         if (this.turn !== turn) return;
         return;
+      }
+      if (
+        turn.answering &&
+        !turn.nudged &&
+        turn.rounds > 0 &&
+        turn.reply.trim() &&
+        this.task.active
+      )
+        return this.carryOn(turn);
+      if (!turn.reply.trim() && !turn.audio.length && turn.aside?.reply) {
+        turn.audio = turn.aside.audio;
+        turn.reply = turn.aside.reply;
+      }
+      // Nothing was left to do, so the answer the user already heard stands.
+      if (turn.answered && turn.answeredAt === turn.rounds) {
+        turn.reply = turn.answered;
+        turn.audio = [];
       }
       if (turn.request)
         this.log?.("turn-user", String(turn.request).slice(0, 240));
@@ -765,7 +833,9 @@ class Gemini {
     if (!this.renew || this.turn || this.speaking || this.closed) return;
     this.renew = false;
     this.disconnect();
-    this.connect().catch((err) => this.fail(err.message));
+    this.connect().catch((err) =>
+      err.refused ? this.fail(err.message) : this.recover(err.message),
+    );
   }
   async delegate(turn, call) {
     const signal = turn.controller.signal;
@@ -1031,7 +1101,7 @@ class Gemini {
     const single = !!(turn.builtin || turn.target);
     if ((single || turn.delegated) && turn.pending) return;
     if (turn.pending) return;
-    if (turn.rounds + calls.length > 48) {
+    if (turn.rounds + calls.length > MAX_ROUNDS) {
       // Close the turn gracefully without killing the live voice WebSocket.
       const limitResults = calls
         .filter((c) => typeof c.id === "string" && c.id)
@@ -1042,7 +1112,7 @@ class Gemini {
             name: c.name || "desktop",
             response: {
               output:
-                "Paused after 48 steps in this turn. Summarize progress briefly and ask the user if they want to continue.",
+                "Paused after 400 steps in this turn. Summarize progress briefly and ask the user if they want to continue.",
             },
           };
         });
@@ -1057,18 +1127,20 @@ class Gemini {
       this.turn = null;
       turn.controller.abort();
       clearTimeout(this.timer);
-      this.done("Paused after 48 steps. Ask to continue.");
+      this.done("Paused after 400 steps. Ask to continue.");
       this.renewIfIdle();
       return;
     }
     // A tool call means real work is starting or continuing. Drop spoken
     // preamble from this round, and stop any that already began playing.
-    if (turn.voiced) {
-      this.stopAudio?.();
-      turn.voiced = false;
-    }
+    // An answer to something the user said mid-task plays to its end.
+    // The rest of it can still arrive after the call, until this turn ends.
+    turn.talking = turn.talking || (turn.answering && turn.voiced);
+    if (turn.voiced && !turn.talking) this.stopAudio?.();
+    turn.voiced = false;
+    turn.answering = false;
     turn.audio = [];
-    turn.reply = "";
+    if (!turn.talking) turn.reply = "";
     turn.previewed = false;
     if (calls.length === 1 && calls[0].name === "delegate_focuscode") {
       if (turn.focusFailed) {
@@ -1152,6 +1224,12 @@ class Gemini {
         return;
       }
       throw err;
+    }
+    const title = cleanTitle(calls.findLast((c) => c.args?.title)?.args.title);
+    // One name per task. The model tends to rename it after every step.
+    if (title && !turn.titled) {
+      turn.titled = true;
+      this.setTitle?.(title);
     }
     if (!this.screen.previous)
       throw Error("Waiting for a screen image. Retry your request.");
@@ -1336,8 +1414,10 @@ class Gemini {
         extraImages,
       ))
         this.send(message);
-      if (progressEntries.length)
+      if (progressEntries.length) {
         this.task.markSteeringDelivered(progressEntries.map((e) => e.id));
+        this.awaitAnswer(turn, progressEntries);
+      }
     } catch (e) {
       if (this.turn === turn) throw e;
     }

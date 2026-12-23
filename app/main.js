@@ -1,4 +1,5 @@
-const { idOf } = require("./targets");
+const { idOf, pictureHas } = require("./targets");
+const { readLabel } = require("./pointing");
 const { Closeup, askAgain } = require("./closeup");
 const closeups = new Closeup();
 const { ShapeBook, known } = require("./drawn");
@@ -64,7 +65,6 @@ const {
   buildFrameMarks,
   startNativeMic,
   summarizeStep,
-  describeStep,
   formatUiContext,
 } = require("./desktop");
 const Live = require("./realtime");
@@ -215,21 +215,24 @@ function getMemory() {
   }
   return memory;
 }
-function setCompactBar(enabled) {
+// The page reports how much room the flower, task and card need.
+function setCompactBar(enabled, moved = false) {
   if (!bar || bar.isDestroyed()) return;
+  if (enabled && compactVoice && !moved) return;
+  const keep = compactVoice && bar.getBounds();
   compactVoice = !!enabled;
   const a = primary().workArea;
   // macOS can retain the old fixed width unless resizing is enabled while
   // applying the new bounds. Restore the non-resizable panel afterwards.
   if (mac) bar.setResizable(true);
   try {
-    bar.setMinimumSize(120, 48);
+    bar.setMinimumSize(96, 48);
     if (compactVoice) {
-      const w = 390;
-      const h = 124;
+      const w = keep ? keep.width : 156;
+      const h = keep ? keep.height : 93;
       bar.setBounds({
         x: Math.round(a.x + (a.width - w) / 2),
-        y: Math.round(a.y + 8),
+        y: Math.round(a.y + 4),
         width: w,
         height: h,
       });
@@ -713,7 +716,10 @@ function watchEscape() {
     globalShortcut.register("Escape", () => {
       const now = Date.now();
       if (now - escapeTime < 1000) escapeTwice();
-      else status(tr("Press Esc again to stop"));
+      else {
+        status(tr("Press Esc again to stop"));
+        ui("hint", tr("Press Esc again to stop"));
+      }
       escapeTime = now;
     });
 }
@@ -724,6 +730,7 @@ function unwatchEscape() {
 function cancel(clearAll = false) {
   disarm();
   epoch++;
+  wakeWait?.();
   ui("cancel");
   if (!overlay.isDestroyed()) {
     if (clearAll || !pinnedMarks.size) {
@@ -736,24 +743,64 @@ function cancel(clearAll = false) {
     }
   }
 }
-function showCaption(text, phase = "working") {
+// Words from Opensky appear as a note on screen. A "note" stays until it is
+// answered or replaced, and spoken words leave once they have been read.
+const noteKey = "opensky:note";
+function showCaption(text, phase = "speaking", at = {}) {
   const clean = (text || "").trim();
-  if (bar && !bar.isDestroyed()) {
-    ui(
-      "caption",
-      !clean || phase === "clear"
-        ? { text: "", phase: "clear" }
-        : { text: clean, phase },
-    );
-  }
+  const empty = !clean || phase === "clear";
+  ui("caption", { phase: empty || phase === "note" ? "" : phase });
   if (!overlay || overlay.isDestroyed()) return;
-  if (!clean || phase === "clear" || (compactVoice && bar?.isVisible())) {
+  pinnedMarks.delete(noteKey);
+  if (empty) {
     overlay.webContents.send("caption", { text: "", phase: "clear" });
     return;
   }
   if (!overlay.isVisible()) overlay.setBounds(primary().bounds);
   overlay.showInactive();
-  overlay.webContents.send("caption", { text: clean, phase });
+  if (phase === "note") {
+    pinnedMarks.add(noteKey);
+    clearTimeout(clearMarks);
+  }
+  overlay.webContents.send("caption", { text: clean, phase, ...at });
+}
+// Ends a long wait early, when the user speaks or stops the task.
+let wakeWait = null;
+async function pauseFor(step, token, bounds) {
+  const total = Math.min(60, step.seconds || (step.until ? 30 : 0.4)) * 1000;
+  const until = step.until?.trim();
+  const from = Date.now();
+  const left = () => total - (Date.now() - from);
+  let woken = false;
+  const seen = async () => {
+    if (process.platform === "win32")
+      return pictureHas(
+        await readWinText(physicalRect(bounds)).catch(() => []),
+        until,
+      );
+    return !!(await readLabel(await media("frame"), until));
+  };
+  try {
+    while (token === epoch && !woken) {
+      if (until && (await seen()))
+        return `"${until}" is on screen after ${Math.round((Date.now() - from) / 1000)} s.`;
+      if (left() <= 0) break;
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, Math.min(left(), until ? 1500 : 1e5));
+        wakeWait = () => {
+          woken = true;
+          clearTimeout(timer);
+          resolve();
+        };
+      });
+    }
+  } finally {
+    wakeWait = null;
+  }
+  if (woken) return "Stopped waiting because the user said something.";
+  if (until && token === epoch)
+    return `"${until}" was not on screen after ${Math.round(total / 1000)} s. Check the screen, then wait again if it is still running.`;
+  return "";
 }
 function stop(message = "") {
   takeover.cancel("stop");
@@ -764,6 +811,7 @@ function stop(message = "") {
   clearTimeout(idleTimer);
   stopNativeMic();
   showCaption("", "clear");
+  ui("link", "");
   cancel(true);
   live?.close();
   live = null;
@@ -789,8 +837,15 @@ function finish(message) {
   disarm();
   busy = false;
   status(message);
-  if (message && !/^(Done|Listening…|Paused|Working)/.test(message))
+  ui("link", "");
+  if (compactVoice && !voice) {
+    // A typed request is over, so its answer opens under the bar.
+    setCompactBar(false);
+    ui("compact", false);
+  }
+  if (message && voice && !/^(Done|Listening…|Paused|Working)/.test(message))
     showCaption(message, "done");
+  else ui("caption", { phase: "" });
   ui("busy", false);
   setSessionState(takeover.paused ? "paused" : voice ? "listening" : "idle");
   if (!voice) {
@@ -926,6 +981,7 @@ function clearOverlay(id) {
   } else {
     pinnedMarks.clear();
     clearTimeout(clearMarks);
+    showCaption("", "clear");
     overlay.hide();
     overlay.webContents.send("clear", { all: true });
   }
@@ -1130,15 +1186,6 @@ async function runAct(steps, localOnly = false) {
       const pointerInput = a.includes("click") || a === "scroll";
       const preHit = gate.hit || null;
       status(a.replaceAll("_", " ") + "…");
-      if (
-        !overlayActions.includes(a) &&
-        a !== "clear" &&
-        a !== "theme" &&
-        a !== "wait" &&
-        a !== "ui_tree" &&
-        a !== "zoom_inspect"
-      )
-        showCaption(describeStep(s), "working");
       if (a === "terminal") {
         const out = await runTerminal(s.text, {
           cwd: s.cwd || undefined,
@@ -1154,9 +1201,9 @@ async function runAct(steps, localOnly = false) {
           .trim()
           .slice(0, 400);
         if (msg) {
-          showCaption(msg, "speaking");
+          showCaption(msg, "note", { x: s.x, y: s.y });
           logEvent("say", msg);
-          notes.push(`Displayed non-blocking status: "${msg}"`);
+          notes.push(`On screen until the user answers: "${msg}"`);
         }
         return true;
       }
@@ -1228,7 +1275,8 @@ async function runAct(steps, localOnly = false) {
         return true;
       }
       if (a === "wait") {
-        await delay(Math.min(2000, Math.round((s.seconds || 0.4) * 1000)));
+        const note = await pauseFor(s, token, bounds);
+        if (note) notes.push(note);
         return true;
       }
       if (mac && !systemPreferences.isTrustedAccessibilityClient(false))
@@ -1797,6 +1845,8 @@ function connect() {
     cancel,
     shortcuts,
     act,
+    wake: () => wakeWait?.(),
+    setTitle: (title) => ui("title", title),
     takeZoomImage: () => {
       const img = pendingZoomImage;
       pendingZoomImage = null;
@@ -1833,7 +1883,10 @@ function connect() {
       if (!confirms.size && !takeover.paused)
         setSessionState(text === "Thinking…" ? "thinking" : "working");
       status(text);
-      if (text && !/^(Thinking…|Listening…|Looking…)$/.test(text))
+      ui("link", text === "Reconnecting…" ? tr(text) : "");
+      // A new request answers the note that was waiting on screen.
+      if (text === "Thinking…") showCaption("", "clear");
+      else if (text && !/^[^.!?]{1,60}…$|seconds\.$/.test(text))
         showCaption(text, "speaking");
     },
     frame: async (background = false) => {
@@ -1921,21 +1974,47 @@ ipcMain.on("resize", (_, h) => {
   if (bounds.height !== height || bounds.y !== y)
     bar.setBounds({ ...bounds, y, width: 480, height });
 });
-ipcMain.on("compactHeight", (_, h) => {
-  if (bar.isDestroyed() || !compactVoice) return;
-  const height = Math.max(124, Math.min(360, Math.ceil(h)));
-  const bounds = bar.getBounds();
-  const area = screen.getDisplayMatching(bounds).workArea;
-  const y = Math.max(area.y, Math.min(bounds.y, area.y + area.height - height));
-  if (bounds.height !== height || bounds.y !== y) {
-    if (mac) bar.setResizable(true);
-    try {
-      bar.setBounds({ x: bounds.x, y, width: bounds.width, height });
-    } finally {
-      if (mac) bar.setResizable(false);
-    }
+function placeCompact(rect) {
+  const area = screen.getDisplayMatching(rect).workArea;
+  const within = (v, low, size, room) =>
+    Math.round(Math.max(low, Math.min(v, low + room - size)));
+  if (mac) bar.setResizable(true);
+  try {
+    bar.setBounds({
+      ...rect,
+      x: within(rect.x, area.x, rect.width, area.width),
+      y: within(rect.y, area.y, rect.height, area.height),
+    });
+  } finally {
+    if (mac) bar.setResizable(false);
   }
+}
+ipcMain.on("compactSize", (_, w, h) => {
+  if (bar.isDestroyed() || !compactVoice) return;
+  if (!Number.isFinite(w) || !Number.isFinite(h)) return;
+  const width = Math.max(96, Math.min(420, Math.ceil(w)));
+  const height = Math.max(48, Math.min(420, Math.ceil(h)));
+  const b = bar.getBounds();
+  if (b.width === width && b.height === height) return;
+  // Grow and shrink around the flower, wherever it was dragged.
+  placeCompact({ x: b.x + (b.width - width) / 2, y: b.y, width, height });
 });
+let dragFrom = null;
+ipcMain.on("drag", (_, dx, dy) => {
+  if (bar.isDestroyed() || !compactVoice) return;
+  if (dx === "start") {
+    dragFrom = bar.getBounds();
+    return;
+  }
+  if (!dragFrom || !Number.isFinite(dx) || !Number.isFinite(dy)) return;
+  placeCompact({
+    ...bar.getBounds(),
+    x: dragFrom.x + dx,
+    y: dragFrom.y + dy,
+  });
+});
+// Back to the flower, with the keyboard returned to the app in use.
+ipcMain.on("fold", () => release().catch(() => {}));
 ipcMain.on("stop", () => stop());
 ipcMain.on("hide", () => {
   stop();
@@ -2102,6 +2181,11 @@ ipcMain.on("command", async (_, input) => {
       }
     } else {
       const client = connect();
+      if (liveModels[provider()] && !linux) {
+        setCompactBar(true);
+        ui("compact", true);
+        if (!bar.isVisible()) bar.showInactive();
+      }
       await client.ask(input).catch((e) => client.fail(e.message));
     }
   } catch (e) {
@@ -2242,7 +2326,7 @@ else
       else show();
     });
     screen.on("display-metrics-changed", () => {
-      if (compactVoice) setCompactBar(true);
+      if (compactVoice) setCompactBar(true, true);
       else position(bar.getBounds().height);
     });
     bar.once("ready-to-show", show);

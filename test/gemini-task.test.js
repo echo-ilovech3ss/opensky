@@ -884,15 +884,15 @@ test("Gemini step cap pauses the turn gracefully without closing the WebSocket",
   const { bot, state } = setup(t);
   const ws = await start(bot);
   await bot.ask("Keep clicking");
-  bot.turn.rounds = 48;
+  bot.turn.rounds = 400;
   await bot.execute(bot.turn, [
     desktopCall("cap1", [{ action: "click", x: 100, y: 200 }]),
   ]);
   assert.equal(state.errors.length, 0);
   assert.equal(bot.closed, undefined);
   assert.equal(bot.turn, null);
-  assert.match(state.answers.at(-1), /48 steps/);
-  assert.match(toolOut(ws)[0].response.output, /48 steps/);
+  assert.match(state.answers.at(-1), /400 steps/);
+  assert.match(toolOut(ws)[0].response.output, /400 steps/);
 });
 
 test("Gemini self-corrects Invalid region and Invalid drag target with actionable bounds hints", async (t) => {
