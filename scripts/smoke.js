@@ -602,6 +602,16 @@ app
       finishVoiceConnection();
       await run("window.pendingVoice");
       await check('voice && $("answer").textContent==="Listening…"');
+      // This week's use shows under the name for a moment, with room for it.
+      await check(
+        '$("usageText").textContent==="Weekly usage · 0 min" && $("usage").offsetHeight>0',
+      );
+      await wait(100);
+      assert(
+        await run('$("usage").getBoundingClientRect().bottom<=innerHeight'),
+      );
+      await run('showUsage("")');
+      await wait(100);
       await assertCompact("listening");
       // The task's name, a dropped connection, a note that waits for an answer
       // and a long wait that ends when the user speaks.

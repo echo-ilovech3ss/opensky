@@ -660,6 +660,11 @@ async function openSettings(saved, reconnect = false) {
   $("mouseSpeed").value = prefs.mouseSpeed;
   $("modelSpeed").value = prefs.modelSpeed;
   $("keepFocus").value = prefs.keepFocus;
+  $("weeklyHours").value = String(prefs.weeklyHours || 0);
+  $("weeklyHint").textContent = tr(
+    "Used this week: {time}. Starts over on Monday. Reaching the limit doesn't stop Opensky.",
+    { time: prefs.weeklyUsed || "0 min" },
+  );
   $("autoListen").checked = prefs.autoListen;
   await loadAudioDevices(true);
   tabs("Connection");
@@ -779,6 +784,7 @@ async function save(listen) {
       mouseSpeed: $("mouseSpeed").value,
       modelSpeed: $("modelSpeed").value,
       keepFocus: $("keepFocus").value,
+      weeklyHours: Number($("weeklyHours").value),
       micId: $("micDevice").value,
       speakerId: $("speakerDevice").value,
       autoListen: canSpeak() && $("autoListen").checked && (!first || start),

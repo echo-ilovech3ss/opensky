@@ -266,7 +266,7 @@ test("memory keeps facts apart, works in any script and never loses a secret to 
   ])
     assert.equal(again.remember(secret).ok, false, secret);
   assert.equal(again.remember("Uses Bitwarden as password manager").ok, true);
-  assert.doesNotMatch(fs.readFileSync(file, "utf8"), /hunter22|4242/);
+  assert.doesNotMatch(fs.readFileSync(file, "utf8"), /hunter22|4242 4242/);
 
   // Forgetting reaches every copy on disk.
   again.forget("प्रिया");

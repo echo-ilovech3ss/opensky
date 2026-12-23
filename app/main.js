@@ -31,6 +31,7 @@ const {
   Tray,
 } = require("electron");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const { execFile } = require("node:child_process");
 const { promisify } = require("node:util");
@@ -71,6 +72,7 @@ const Live = require("./realtime");
 const focuscode = require("./focuscode");
 const { Gemini } = require("./gemini");
 const { MemoryStore } = require("./memory");
+const { WeeklyUsage, weeklyHours } = require("./usage");
 const {
   readWinUiTree,
   selectWinUi,
@@ -132,7 +134,7 @@ const { createActionGate } = require("./action-gate");
 const { TakeoverController, TAKEOVER_MESSAGE } = require("./takeover");
 const { language, translate } = require("./i18n");
 let locale = "en";
-const tr = (text) => translate(locale, text);
+const tr = (text, values) => translate(locale, text, values);
 let visibility;
 const provider = () => config.provider || availableKey(config) || "chatgpt";
 let auth;
@@ -207,6 +209,9 @@ let pendingZoomImage = null;
 let nativeMic = null;
 let compactVoice = false;
 let memory = null;
+let usage = null;
+const getUsage = () =>
+  (usage ??= new WeeklyUsage(path.join(app.getPath("userData"), "usage.json")));
 function getMemory() {
   if (!memory) {
     memory = new MemoryStore(path.join(app.getPath("userData"), "memory.json"));
@@ -602,6 +607,8 @@ function settings() {
     speakerId: config.speakerId || "",
     modelSpeed: config.modelSpeed === "fastest" ? "fastest" : "default",
     keepFocus: focusMode(config.keepFocus),
+    weeklyHours: weeklyHours(config.weeklyHours),
+    weeklyUsed: getUsage().text(),
     pointerMode: pointerMode(config.pointerMode),
     speed: config.speed || "",
     shortcut: shortcutText(),
@@ -830,6 +837,30 @@ function listeningTip() {
   return liveModels[provider()] || provider() === "minicpm"
     ? tr("Opensky · Sharing screen and microphone")
     : tr("Opensky · Listening");
+}
+function showUsage() {
+  if (liveModels[provider()])
+    ui(
+      "usage",
+      tr("Weekly usage · {amount}", {
+        amount: getUsage().text(weeklyHours(config.weeklyHours)),
+      }),
+    );
+}
+function countUsage() {
+  const active = !!live && (voice || busy) && !!liveModels[provider()];
+  if (getUsage().tick(active, weeklyHours(config.weeklyHours))) showUsage();
+}
+// The part of the screen the bar may blur behind itself. Older Windows shows
+// the bar as a black box in that picture, and macOS and Linux may show the bar
+// itself, so those keep plain pills.
+function updateGlass() {
+  if (
+    process.platform !== "win32" ||
+    Number(os.release().split(".")[2]) < 19041
+  )
+    return;
+  ui("glass", bar.isVisible() ? primary().bounds : null);
 }
 function finish(message) {
   visibility?.restore();
@@ -2102,6 +2133,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
   voice = true;
   setCompactBar(true);
   ui("busy", false);
+  showUsage();
   tray.setToolTip(listeningTip());
   watchEscape();
   setSessionState("listening");
@@ -2287,6 +2319,10 @@ else
     });
     visibility = new Visibility(bar);
     position(94);
+    bar.on("show", updateGlass);
+    bar.on("hide", updateGlass);
+    bar.webContents.on("did-finish-load", updateGlass);
+    setInterval(countUsage, 5000).unref();
     if (process.platform === "win32")
       setInterval(() => {
         if (!bar.isDestroyed() && !bar.isFocused()) previous = driver.active();
@@ -2326,6 +2362,7 @@ else
       else show();
     });
     screen.on("display-metrics-changed", () => {
+      updateGlass();
       if (compactVoice) setCompactBar(true, true);
       else position(bar.getBounds().height);
     });
@@ -2346,6 +2383,7 @@ else
     });
   });
 app.on("will-quit", () => {
+  usage?.tick(false);
   closeWinUi();
   escapeWatcher?.stop();
   stopNativeMic();
