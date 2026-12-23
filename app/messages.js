@@ -76,7 +76,7 @@ function doubt(text, request) {
   )
     return {
       kind: "talk",
-      why: "the user did not ask for a message. They were talking to you. Answer them, or do what they mean, and send nothing",
+      why: "the user did not ask for a message. They were talking to you. Answer them, or do what they mean, and send nothing. If they want to see it as a draft, type it without enter",
     };
   if (aboutReader.test(typed) && aboutReader.test(said) && toReader.test(said))
     return {
@@ -90,7 +90,13 @@ const inConversation = (tree) => {
   const site = siteOf(tree);
   return !!site && inChat(tree, site);
 };
-const searchBox = /search|find|address|खोज|buscar|suche|recherch/i;
+// Boxes that hold no message.
+const searchBox =
+  /search|find|address|e-?mail|phone|password|user.?name|\bcode\b|खोज|buscar|suche|recherch/i;
+const enter = /^(?:(?:primary|ctrl|cmd)\+)?(?:enter|return)$/i;
+const isEnter = (s) =>
+  s?.action === "press" && enter.test(String(s.text).trim());
+const sendLabel = /^send\b|^(?:भेजें|enviar|senden|envoyer|invia|отправить)/i;
 const searchKeys = /^(?:(?:primary|ctrl|cmd|meta)\+[lkfte]|\/|f6)$/i;
 
 function createMessageGuard({ getRequest = () => "", now = Date.now } = {}) {
@@ -99,33 +105,62 @@ function createMessageGuard({ getRequest = () => "", now = Date.now } = {}) {
   let draft = { text: "", unsure: false };
   // Where the keyboard went since the screen was last read.
   let into = null;
+  let sent = { text: "", at: 0 };
+  // Only what goes out can't be taken back. A draft the user is still reading
+  // and changing is never held up.
+  const outgoing = (steps, tree, labelOf) => {
+    let box = into ?? tree?.focused?.t ?? "";
+    let text = "";
+    for (const s of steps) {
+      if (/click/.test(s.action)) {
+        const label = labelOf(s) ?? "";
+        if (text && sendLabel.test(label)) return text;
+        box = label;
+      } else if (s.action === "type") {
+        if (searchBox.test(box)) continue;
+        text += String(s.text || "");
+        if (/[\r\n]$/.test(text)) return text;
+      } else if (isEnter(s)) {
+        if (text) return text;
+      } else if (s.action === "press")
+        box = searchKeys.test(String(s.text).trim()) ? "search" : box;
+    }
+    return "";
+  };
+  const piece = (text) =>
+    now() - sent.at < 30000 &&
+    (/^\s/.test(text) ||
+      (sent.text.length > 40 &&
+        !/[.!?…।"')\]]\s*$/.test(sent.text) &&
+        /^\p{Ll}/u.test(text)));
+  const mayDoubt = (tree) =>
+    inConversation(tree) && !searchBox.test(into ?? tree?.focused?.t ?? "");
   return {
-    check(step, tree) {
-      if (
-        step?.action !== "type" ||
-        !inConversation(tree) ||
-        searchBox.test(into ?? tree?.focused?.t ?? "")
-      )
-        return "";
-      const text = String(step.text || "").trim();
-      const found = doubt(text, getRequest());
-      if (!found) return "";
-      if (held.text === text && now() - held.at < 60000) {
-        draft.unsure = found.kind === "talk";
-        return "";
-      }
+    check(steps, tree, labelOf = (s) => s.match ?? null) {
+      const raw = outgoing(steps, tree, labelOf);
+      const text = raw.trim();
+      if (!text) return "";
+      const why = piece(raw)
+        ? "it is the rest of a sentence, and the first part already went out as its own message. Wait until the user has finished speaking, then send everything in one message"
+        : inConversation(tree)
+          ? doubt(text, getRequest())?.why
+          : "";
+      if (!why || (held.text === text && now() - held.at < 60000)) return "";
       held = { text, at: now() };
-      return `Did not type "${text.slice(0, 80)}": ${found.why}. Only if it is right word for word, send the same text again.`;
+      return `Did not type or send "${text.slice(0, 80)}": ${why}. Nothing in the box was changed. Only if it is right word for word, send the same steps again.`;
     },
-    done(step, element) {
+    done(step, element, tree) {
       if (/click/.test(step?.action)) into = element?.t ?? null;
       else if (step?.action === "press")
         into = searchKeys.test(String(step.text).trim()) ? "search" : null;
       else if (["open", "window"].includes(step?.action)) into = null;
+      if (isEnter(step) && draft.text) sent = { text: draft.text, at: now() };
       if (step?.action === "type")
         draft = {
           text: (draft.text + String(step.text || "")).slice(-600),
-          unsure: draft.unsure,
+          unsure:
+            draft.unsure ||
+            (mayDoubt(tree) && doubt(step.text, getRequest())?.kind === "talk"),
         };
       else if (
         step?.action === "press" &&
@@ -143,9 +178,11 @@ function createMessageGuard({ getRequest = () => "", now = Date.now } = {}) {
       return {
         ...verdict,
         detail: `“${text.length > 180 ? text.slice(0, 179) + "…" : text}”${place ? ` (${place})` : ""}`,
-        requiresApproval: verdict.requiresApproval || draft.unsure,
+        requiresApproval:
+          verdict.requiresApproval ||
+          (draft.unsure && !asksForMessage([getRequest()].flat().at(-1) || "")),
       };
     },
   };
 }
-module.exports = { asksForMessage, doubt, createMessageGuard };
+module.exports = { agrees, asksForMessage, doubt, createMessageGuard };

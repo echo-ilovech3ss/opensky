@@ -5,6 +5,7 @@ const { validate, local } = require("./commands");
 const { readLabel } = require("./pointing");
 const { isLoud } = require("./speech");
 const { pendingClick } = require("./closeup");
+const { honest, didFail, untrue } = require("./outcome");
 const { google, router } = require("./gemini-wire");
 const { liveModels } = require("./providers");
 const {
@@ -608,6 +609,33 @@ class Gemini {
       this.task.context();
     for (const message of this.wire.text(note, data)) this.send(message);
   }
+  // "I've updated it" when nothing happened costs more trust than a failure.
+  // The model gets one chance to do it or to take it back.
+  async checkClaim(turn, wrong) {
+    this.log?.("untrue-claim", {
+      wrong,
+      said: turn.reply.trim().slice(0, 160),
+    });
+    turn.claimed = {
+      reply: turn.reply,
+      audio: turn.audio,
+      voiced: turn.voiced,
+    };
+    turn.reply = "";
+    turn.audio = [];
+    turn.voiced = false;
+    turn.previewed = false;
+    this.deadline(turn);
+    const ctx = await this.readContext();
+    const data = await this.screen.update(this.direct);
+    if (this.closed || this.turn !== turn || turn.pending) return;
+    const note = `[Check from the app, not the user: ${wrong} Look at the screen now. If the user wants it done, do it now by calling desktop. If you can't, say in one short sentence what did not happen, starting with "Sorry". Only if you were talking about something that was really done earlier, reply only: Done.]`;
+    for (const message of this.wire.text(
+      [note, ctx].filter(Boolean).join("\n\n"),
+      data,
+    ))
+      this.send(message);
+  }
   async ask(text) {
     const turn = this.begin();
     if (this.stopIfRequested(text, "typed")) return;
@@ -804,6 +832,14 @@ class Gemini {
       if (!turn.reply.trim() && !turn.audio.length && turn.aside?.reply) {
         turn.audio = turn.aside.audio;
         turn.reply = turn.aside.reply;
+      }
+      if (!turn.claimed) {
+        const wrong = untrue(turn.reply, turn);
+        if (wrong) return this.checkClaim(turn, wrong);
+      } else if (/^\W*(?:done)?\W*$/i.test(turn.reply)) {
+        // It was about something earlier, so what was said stands.
+        turn.reply = turn.claimed.reply;
+        turn.audio = turn.claimed.voiced ? [] : turn.claimed.audio;
       }
       // Nothing was left to do, so the answer the user already heard stands.
       if (turn.answered && turn.answeredAt === turn.rounds) {
@@ -1397,7 +1433,11 @@ class Gemini {
         }
         if (!skip) {
           // The model was asked to send this very click again to confirm it.
-          if (String(output ?? "").includes(pendingClick)) turn.previous = null;
+          if (
+            String(output ?? "").includes(pendingClick) ||
+            /send the same (?:click|steps) again/.test(output)
+          )
+            turn.previous = null;
           this.recordHistory?.(turn.request || "", input, output || "");
           this.task.record(input, output || "Executed");
         }
@@ -1432,6 +1472,11 @@ class Gemini {
         const lastRes = results.at(-1).response;
         if (!String(lastRes.output).includes("[Desktop Context]"))
           lastRes.output = lastRes.output + "\n\n" + ctx;
+      }
+      if (results.length) {
+        const lastRes = results.at(-1).response;
+        turn.failed = didFail(lastRes.output);
+        lastRes.output = honest(lastRes.output);
       }
       const progressEntries = results.length
         ? this.task.undeliveredSteeringEntries()

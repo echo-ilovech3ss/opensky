@@ -133,6 +133,7 @@ const { ConfirmManager } = require("./safeguards");
 const { createActionGate } = require("./action-gate");
 const { enrich, createGuard } = require("./sites");
 const { createMessageGuard } = require("./messages");
+const { outcome, closeGuard } = require("./outcome");
 const { TakeoverController, TAKEOVER_MESSAGE } = require("./takeover");
 const { language, translate } = require("./i18n");
 let locale = "en";
@@ -297,6 +298,7 @@ const askedFor = () => {
 const guardClick = createGuard({ getRequest: () => askedFor().join(". ") });
 const messages = createMessageGuard({ getRequest: askedFor });
 let lastScroll = 0;
+let lastSteps = [];
 function noteTree(tree) {
   enrich(tree);
   lastUiTree = tree;
@@ -319,11 +321,12 @@ async function desktopContext() {
     if (tree) {
       noteTree(tree);
     }
-    // Lists follow a scroll with a delay.
+    // Lists follow a scroll with a delay, and so do text boxes and tabs.
     if (
       prev &&
-      lastScroll &&
-      !scrollNote(prev, lastUiTree, lastScroll).startsWith("The")
+      ((lastScroll &&
+        !scrollNote(prev, lastUiTree, lastScroll).startsWith("The")) ||
+        !outcome(prev, lastUiTree, lastSteps).ok)
     ) {
       await delay(350);
       const again = await winTree(primary().bounds);
@@ -334,6 +337,7 @@ async function desktopContext() {
   const diff = [
     prev && lastUiTree ? formatStateDiff(prev, lastUiTree) : "",
     prev && lastScroll ? scrollNote(prev, lastUiTree, lastScroll) : "",
+    prev ? outcome(prev, lastUiTree, lastSteps).text : "",
   ]
     .filter(Boolean)
     .join("; ");
@@ -465,6 +469,7 @@ const actionGate = createActionGate({
         : Promise.resolve(null),
   getSeenTree: treeModelSaw,
   guardClick,
+  guardClose: (step, tree) => closeGuard(step, tree, askedFor()),
   messages,
   closeup: async (step, how) => {
     const region = closeups.before(step, how);
@@ -1168,6 +1173,7 @@ async function runAct(steps, localOnly = false) {
     pendingZoomImage = null;
     beforeActionTree = lastUiTree;
     lastScroll = 0;
+    lastSteps = steps;
   }
   const vCursor = useVirtualCursor();
   // Opensky's own pointer does the travelling. For the press itself it borrows

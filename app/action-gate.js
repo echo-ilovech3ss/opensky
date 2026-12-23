@@ -94,6 +94,8 @@ function createActionGate({
   closeup = async () => "",
   // Returns why a click does something else than it seems to, or "".
   guardClick = () => "",
+  // Returns why closing this would close more than was asked, or "".
+  guardClose = () => "",
   // Holds back messages the user would not have written.
   messages = null,
   // Looks again for a numbered shape that is only pixels.
@@ -471,8 +473,8 @@ function createActionGate({
 
     if (!localOnly) {
       const message =
-        guardClick(pre.step, pre.ctx.element || pre.hit?.hit, pre.ctx.tree) ||
-        messages?.check(pre.step, pre.ctx.tree);
+        guardClose(pre.step, pre.ctx.tree) ||
+        guardClick(pre.step, pre.ctx.element || pre.hit?.hit, pre.ctx.tree);
       if (message) {
         log("held-back", { action: pre.step.action });
         return {
@@ -678,7 +680,7 @@ function createActionGate({
 
   function afterStep(step, ctx) {
     if (!step) return;
-    messages?.done(step, ctx?.element || ctx?.hit?.hit);
+    messages?.done(step, ctx?.element || ctx?.hit?.hit, ctx?.tree);
     if (step.action !== "wait") pointed = step.action === "move";
     if (step.action !== "type" && step.action !== "press") return;
     const isTerm = isTerminalTarget(ctx);
@@ -710,6 +712,32 @@ function createActionGate({
       );
       return [{ action: "click", ...place }, type];
     });
+    // Decided before the first step. Stopping halfway would leave the old text
+    // deleted and the new text missing.
+    const tree = getTree();
+    const wait =
+      !localOnly &&
+      messages?.check(
+        list,
+        tree,
+        (s) =>
+          (s.match != null
+            ? (resolveTargetByText(tree, s.match, s)?.t ?? s.match)
+            : resolveTarget(tree, s.target)?.t) ?? null,
+      );
+    if (wait) {
+      log("held-back", { action: "type" });
+      notes.push(wait);
+      return { stopped: true, stoppedBy: "held", stoppedAt: 0 };
+    }
+    let selected = false;
+    let emptied = false;
+    const lost = () => {
+      if (emptied)
+        notes.push(
+          "The text that was in the box is DELETED and nothing replaced it. Type the new text now, or bring the old text back with primary+z.",
+        );
+    };
     for (let i = 0; i < list.length; i++) {
       const orig = list[i];
       if (!tokenValid()) throw Error("Cancelled");
@@ -739,11 +767,23 @@ function createActionGate({
       if (gate.cursor) setLast(gate.cursor);
       if (!gate.allowed) {
         notes.push(formatStoppedBatchMessage(gate.message, list.slice(i + 1)));
+        lost();
         return { stopped: true, stoppedBy: gate.by, stoppedAt: i };
       }
       const executed = await runStep(gate.step, gate, observed);
-      if (executed !== false) afterStep(gate.step, gate.ctx);
+      if (executed === false) continue;
+      afterStep(gate.step, gate.ctx);
+      const key = orig.action === "press" ? String(orig.text).trim() : "";
+      if (
+        selected &&
+        /^(?:backspace|delete|(?:primary|ctrl|cmd)\+x)$/i.test(key)
+      )
+        emptied = list.slice(i + 1).some((s) => s.action === "type");
+      else if (["type", "paste"].includes(orig.action)) emptied = false;
+      if (orig.action !== "wait")
+        selected = /^(?:primary|ctrl|cmd)\+a$/i.test(key);
     }
+    lost();
     return { stopped: false, stoppedBy: null, stoppedAt: -1 };
   }
 

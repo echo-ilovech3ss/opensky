@@ -194,6 +194,22 @@ public static class SkyUia {
     try { return e.GetCachedPropertyValue(ValuePattern.ValueProperty) as string ?? ""; } catch { return ""; }
   }
 
+  // What is written in a box, or null when the app doesn't tell.
+  static string BoxText(AutomationElement e) {
+    object p;
+    try {
+      if (e.TryGetCurrentPattern(TextPattern.Pattern, out p)) {
+        string text = ((TextPattern)p).DocumentRange.GetText(2000);
+        if (text != null) return Regex.Replace(text, @"\s+", " ").Trim();
+      }
+    } catch { }
+    try {
+      if (e.TryGetCurrentPattern(ValuePattern.Pattern, out p))
+        return Regex.Replace(((ValuePattern)p).Current.Value ?? "", @"\s+", " ").Trim();
+    } catch { }
+    return null;
+  }
+
   static bool Selected(AutomationElement e) {
     try { return true.Equals(e.GetCachedPropertyValue(SelectionItemPattern.IsSelectedProperty)); } catch { return false; }
   }
@@ -488,11 +504,20 @@ public static class SkyUia {
         AutomationElement f = AutomationElement.FocusedElement.GetUpdatedCache(CacheRequest.Current);
         AutomationElement.AutomationElementInformation c = f.Cached;
         Rect r = c.BoundingRectangle;
-        if (Usable(r) && c.ProcessId == (int)win.Pid)
-          focused = new Dictionary<string, object> {
+        if (Usable(r) && c.ProcessId == (int)win.Pid) {
+          Dictionary<string, object> o = new Dictionary<string, object> {
             { "r", Role(c.ControlType) }, { "t", Clean(c.Name, 80) },
             { "x", Math.Round((r.X + r.Width / 2 - bx) * 1000 / bw) }, { "y", Math.Round((r.Y + r.Height / 2 - by) * 1000 / bh) }
           };
+          if (c.ControlType != null && (c.ControlType.Id == ControlType.Edit.Id || c.ControlType.Id == ControlType.ComboBox.Id)) {
+            // Passwords are never read. When in doubt, neither is the rest.
+            bool secret = true;
+            try { secret = f.Current.IsPassword; } catch { }
+            if (secret) o["secret"] = true;
+            else { string text = BoxText(f); if (text != null) o["value"] = text; }
+          }
+          focused = o;
+        }
       }
     } catch { }
 

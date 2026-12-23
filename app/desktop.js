@@ -5,6 +5,7 @@ const { execFile, spawn } = require("node:child_process");
 const { promisify } = require("node:util");
 const { idOf, pickByLabel, rowName } = require("./targets");
 const { aboutSite, inChat } = require("./sites");
+const { boxNote } = require("./outcome");
 
 const exec = promisify(execFile);
 
@@ -796,7 +797,7 @@ function formatUiContext(tree, history = [], drawn = "") {
       );
     if (tree.focused?.r) {
       lines.push(
-        `Focused UI element: ${tree.focused.r} "${tree.focused.t}" (${tree.focused.x},${tree.focused.y})`,
+        `Focused UI element: ${tree.focused.r} "${tree.focused.t}" (${tree.focused.x},${tree.focused.y})${boxNote(tree) ? ". " + boxNote(tree) : ""}`,
       );
     }
   }

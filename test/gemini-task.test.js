@@ -936,3 +936,67 @@ test("validate normalizes press with target/button to click and Gemini auto-reco
   assert.equal(bot.ready, true);
   assert.equal(bot.closed, undefined);
 });
+
+const says = (text) => ({
+  serverContent: { outputTranscription: { text }, turnComplete: true },
+});
+const lastText = (ws) =>
+  JSON.stringify(ws.sent.at(-1)) + JSON.stringify(ws.sent.at(-2));
+
+test("a false claim is checked before it stands", async (t) => {
+  const { bot, state } = setup(t, "gemini", {
+    act: async () => 'Did not click "Mute Tab": a menu is in front of it.',
+  });
+  const ws = await start(bot);
+  await bot.ask("Open Zen and mute Instagram");
+  ws.message({
+    toolCall: {
+      functionCalls: [
+        desktopCall("a", [{ action: "click", match: "Mute Tab" }]),
+      ],
+    },
+  });
+  await settle(bot);
+  ws.message({ serverContent: { turnComplete: true } });
+  ws.message(says("I've muted the Instagram tab."));
+  await settle(bot);
+  assert.deepEqual(state.answers, [], "the claim is not passed on");
+  assert.match(lastText(ws), /did NOT work, but you said it was done/);
+  ws.message(says("Sorry, the tab is not muted yet."));
+  await settle(bot);
+  assert.deepEqual(state.answers, ["Sorry, the tab is not muted yet."]);
+});
+
+test("talking about something done earlier is left alone", async (t) => {
+  const { bot, state } = setup(t);
+  const ws = await start(bot);
+  await bot.ask("Did you send it?");
+  ws.message(says("Yes, I've sent it."));
+  await settle(bot);
+  ws.message(says("Done."));
+  await settle(bot);
+  assert.deepEqual(state.answers, ["Yes, I've sent it."]);
+});
+
+test("steps the app asked to see again are not taken for a loop", async (t) => {
+  const { bot, state } = setup(t, "gemini", {
+    act: async (steps) => {
+      state.actions.push(steps);
+      return state.actions.length === 1
+        ? "Did not type. Only if it is right, send the same steps again."
+        : "Executed";
+    },
+  });
+  const ws = await start(bot);
+  await bot.ask("Write hello to Mia");
+  for (const id of ["a", "b"]) {
+    ws.message({
+      toolCall: {
+        functionCalls: [desktopCall(id, [{ action: "type", text: "hello" }])],
+      },
+    });
+    await settle(bot);
+    ws.message({ serverContent: { turnComplete: true } });
+  }
+  assert.equal(state.actions.length, 2);
+});

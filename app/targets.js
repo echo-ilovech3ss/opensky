@@ -312,6 +312,15 @@ function landedOn(el, hitResult, tree = null) {
   if (a && b && (a === b || a.includes(b) || b.includes(a))) return true;
   if (!el.w || !el.h) return true;
   // A nameless part inside the element, such as its icon.
+  // An open menu can answer for the entries inside it.
+  if (
+    hit.r === "menu" &&
+    ["menuitem", "listitem", "checkbox", "radio"].includes(el.r) &&
+    hit.w &&
+    Math.abs(hit.x - el.x) <= (hit.w - el.w) / 2 + 2 &&
+    Math.abs(hit.y - el.y) <= (hit.h - el.h) / 2 + 2
+  )
+    return true;
   const inside =
     Math.abs(hit.x - el.x) <= el.w / 2 + 2 &&
     Math.abs(hit.y - el.y) <= el.h / 2 + 2 &&
